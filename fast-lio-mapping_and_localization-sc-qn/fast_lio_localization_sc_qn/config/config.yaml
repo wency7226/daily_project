@@ -1,7 +1,7 @@
 basic:
   map_frame: "map"                              # publish frame
   map_match_hz: 4.0                             # Map match Hz
-  saved_map: "/home/guest/catkin_ws/src/fast-lio-mapping_and_localization-sc-qn/fast_lio_sam_sc_qn/map/06.05_office/result.bag"          # directory should be in absolute path
+  saved_map: "/home/julychen/ros_slam_ws/src/fast-lio-mapping_and_localization-sc-qn/fast_lio_sam_sc_qn/result.bag"          # directory should be in absolute path
   visualize_voxel_size: 0.3                     # voxel size for visualization
 
 keyframe:
@@ -38,3 +38,8 @@ quatro:                                         # all values are from Quatro off
     gnc_factor: 1.4                             # Control the magnitue of the increase in non-linearity. The larger the value, the steeper the increase in nonlinearity.
     rot_cost_diff_threshold: 0.0001             # The cost threshold is compared with the difference between costs of consecutive iterations.
                                                 # Once the diff. of cost < `rot_cost_diff_threshold`, then the optimization is finished.
+extrinsic:
+  T_imu_to_gravity: [0,1,0,0,
+                      1,0,0,0,
+                      0,0,-1,0,
+                      0,0,0,1]

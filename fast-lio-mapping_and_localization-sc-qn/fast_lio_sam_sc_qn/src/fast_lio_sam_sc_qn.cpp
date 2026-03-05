@@ -51,6 +51,31 @@ FastLioSamScQn::FastLioSamScQn(const ros::NodeHandle &n_private):
     nh_.param<bool>("/result/save_map_pcd", save_map_pcd_, false);
     nh_.param<bool>("/result/save_in_kitti_format", save_in_kitti_format_, false);
     nh_.param<std::string>("/result/seq_name", seq_name_, "");
+
+    {
+        std::vector<double> ext_T;
+
+        nh_.param<std::vector<double>>("/extrinsic/T_imu_to_gravity", ext_T, std::vector<double>(16, 0.0));
+
+        if (ext_T.size() != 16)
+        {
+            ROS_ERROR("Extrinsic matrix size is not 16!");
+            ros::shutdown();
+        }
+
+        transform_base_pose = Eigen::Matrix4d::Zero();
+
+        for (int i = 0; i < 16; ++i)
+        {
+            transform_base_pose(i / 4, i % 4) = ext_T[i];
+            
+        }
+
+        std::cout<<transform_base_pose<<std::endl;
+
+
+    }
+
     loop_closure_.reset(new LoopClosure(lc_config));
     /* Initialization of GTSAM */
     gtsam::ISAM2Params isam_params_;
@@ -84,13 +109,7 @@ FastLioSamScQn::FastLioSamScQn(const ros::NodeHandle &n_private):
     loop_timer_ = nh_.createTimer(ros::Duration(1 / loop_update_hz), &FastLioSamScQn::loopTimerFunc, this);
     vis_timer_ = nh_.createTimer(ros::Duration(1 / vis_hz), &FastLioSamScQn::visTimerFunc, this);
     ROS_INFO("Main class, starting node...");
-    {
-        transform_base_pose = Eigen::Matrix4d::Identity();
-        transform_base_pose << 1,0,0,0,
-                               0,-1,0,0,
-                               0,0,-1,0,
-                               0,0,0,1;
-    }
+
     
 }
 

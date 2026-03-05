@@ -83,11 +83,27 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
     ROS_WARN("Main class, starting node...");
 
     {
-        transform_base_pose = Eigen::Matrix4d::Identity();
-        transform_base_pose << 1,0,0,0,
-                               0,-1,0,0,
-                               0,0,-1,0,
-                               0,0,0,1;
+        std::vector<double> ext_T;
+
+        nh_.param<std::vector<double>>("/extrinsic/T_imu_to_gravity", ext_T, std::vector<double>(16, 0.0));
+
+        if (ext_T.size() != 16)
+        {
+            ROS_ERROR("Extrinsic matrix size is not 16!");
+            ros::shutdown();
+        }
+
+        transform_base_pose = Eigen::Matrix4d::Zero();
+
+        for (int i = 0; i < 16; ++i)
+        {
+            transform_base_pose(i / 4, i % 4) = ext_T[i];
+            
+        }
+
+        std::cout<<transform_base_pose<<std::endl;
+
+
     }
 }
 
@@ -202,7 +218,7 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
     {
         return; // already processed or initial keyframe
     }
-
+    std::cout<<"saved_map_from_bag_ size = "<<saved_map_from_bag_.size()<<std::endl;
     static int count_failure = 0;
     RegistrationOutput reg_output;
     if(!first_relocation_success){
@@ -211,12 +227,14 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
         int closest_keyframe_idx = map_matcher_->fetchClosestKeyframeIdx(last_keyframe_copy, saved_map_from_bag_);
         if (closest_keyframe_idx < 0)
         {
+            std::cout<<"closest_keyframe_idx < 0 "<<std::endl;
             return; // if no matched candidate
         }
         // Quatro + NANO-GICP to check match (from current_keyframe to closest keyframe in saved map)
         reg_output = map_matcher_->performMapMatcher(last_keyframe_copy,
                                                     saved_map_from_bag_,
                                                    closest_keyframe_idx);
+        std::cout<<"reg_output vailed flag = "<<reg_output.is_valid_<<std::endl;
             
     }else{
         

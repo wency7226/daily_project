@@ -47,7 +47,7 @@ catkin_package() #this automatically adds/installs the results of build
 ### get packages' headers
 include_directories(
   include
-  ${PROJECT_SOURCE_DIR}/../third_party/scancontext
+  ${PROJECT_SOURCE_DIR}/../third_party/scancontext_tro
   ${catkin_INCLUDE_DIRS}
   ${PCL_INCLUDE_DIRS}
   ${EIGEN3_INCLUDE_DIR}
@@ -59,7 +59,7 @@ include_directories(
 ###########
 ### main
 set(COMMON_LIBS ${catkin_LIBRARIES} ${PCL_LIBRARIES} ${EIGEN3_LIBS} ${OpenMP_LIBS})
-add_library(${PROJECT_NAME}_modules ${PROJECT_SOURCE_DIR}/../third_party/scancontext/Scancontext.cpp src/fast_lio_localization_sc_qn.cpp src/map_matcher.cpp)
+add_library(${PROJECT_NAME}_modules ${PROJECT_SOURCE_DIR}/../third_party/scancontext_tro/Scancontext.cpp src/fast_lio_localization_sc_qn.cpp src/map_matcher.cpp)
 target_link_libraries(${PROJECT_NAME}_modules ${COMMON_LIBS})
 
 add_executable(${PROJECT_NAME}_node src/main.cpp)

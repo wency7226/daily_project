@@ -45,3 +45,10 @@ result:
   save_map_bag: true                         # Save result map in .bag format, NOTE: this is used for FAST-LIO-Localization-QN (https://github.com/engcang/FAST-LIO-Localization-QN)
   save_in_kitti_format: true                 # Save result in KITTI format
   seq_name: "sequence"                       # sequence name for saving scans and corresponding poses
+
+extrinsic:
+  T_imu_to_gravity: [0,1,0,0,
+                      1,0,0,0,
+                      0,0,-1,0,
+                      0,0,0,1]
+

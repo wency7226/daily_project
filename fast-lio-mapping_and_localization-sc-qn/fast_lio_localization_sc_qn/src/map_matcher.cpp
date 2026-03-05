@@ -67,27 +67,44 @@ PcdPair MapMatcher::setSrcAndDstCloud(const PosePcd &query_keyframe,
     dst_accum.reserve(num_approx);
 
     src_out = transformPcd(query_keyframe.pcd_, query_keyframe.pose_corrected_eig_);
+
     if (enable_quatro)
     {
-        for (int i = dst_idx - submap_range; i < dst_idx + submap_range + 1; ++i)
-        {
-            if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
-            {
-                dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
-            }
-        }
+        // for (int i = dst_idx - submap_range; i < dst_idx + submap_range + 1; ++i)
+        // {
+        //     if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
+        //     {
+        //         dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
+        //     }
+        // }
         dst_accum = transformPcd(saved_keyframes[dst_idx].pcd_, saved_keyframes[dst_idx].pose_eig_);
+     
+        
     }
     else
     {
         // For ICP matching,
         // empirically scan-to-submap matching works better
-        for (int i = dst_idx - submap_range; i < dst_idx + submap_range + 1; ++i)
-        {
-            if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
+
+        if(saved_keyframes.size() > 2 * submap_range){
+            for (int i = dst_idx - submap_range; i < dst_idx + submap_range + 1; ++i)
             {
-                dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
+                if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
+                {
+                    dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
+                }
             }
+
+        }else{
+
+            for(int  i = 0; i < saved_keyframes.size(); i++){
+                if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
+                {
+                    dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
+                }
+            }
+           
+           
         }
     }
     return {*voxelizePcd(src_out, voxel_res), *voxelizePcd(dst_accum, voxel_res)};

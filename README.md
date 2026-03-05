@@ -18,6 +18,8 @@ cd existing_repo
 git remote add origin http://gitlab-gitlab-ce1/navigation_group/slam_group/lidarslam.git
 git branch -M master
 git push -uf origin master
+
+catkin_make_isolated -DROS_EDITION=ROS1
 ```
 
 ## Integrate with your tools

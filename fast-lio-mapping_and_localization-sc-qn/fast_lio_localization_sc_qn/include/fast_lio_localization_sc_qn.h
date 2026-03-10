@@ -19,8 +19,11 @@
 #include <tf/transform_datatypes.h>   // createQuaternionFromRPY
 #include <tf_conversions/tf_eigen.h>  // tf <-> eigen
 #include <tf/transform_broadcaster.h> // broadcaster
+
 #include <sensor_msgs/PointCloud2.h>
 #include <geometry_msgs/PoseStamped.h>
+#include <geometry_msgs/PoseWithCovarianceStamped.h>
+
 #include <nav_msgs/Odometry.h>
 #include <nav_msgs/Path.h>
 #include <visualization_msgs/Marker.h>
@@ -34,6 +37,8 @@
 #include <pcl/conversions.h>                 //ros<->pcl
 #include <pcl_conversions/pcl_conversions.h> //ros<->pcl
 #include <pcl/filters/voxel_grid.h>          //voxelgrid
+#include <pcl/filters/extract_indices.h>
+#include <pcl/registration/icp.h>
 ///// Nano-GICP
 #include <nano_gicp/point_type_nano_gicp.hpp>
 #include <nano_gicp/nano_gicp.hpp>
@@ -58,7 +63,7 @@ private:
     ///// basic params
     std::string map_frame_;
     ///// shared data - odom and pcd
-    std::mutex keyframes_mutex_, vis_mutex_;
+    std::mutex keyframes_mutex_, vis_mutex_,pose_mutex_;
     bool is_initialized_ = false;
     int current_keyframe_idx_ = 0;
     PosePcd last_keyframe_;
@@ -80,6 +85,8 @@ private:
     ros::Publisher corrected_current_pcd_pub_, realtime_pose_pub_, map_match_pub_,pubMapOdom;
     ros::Publisher saved_map_pub_;
     ros::Publisher debug_src_pub_, debug_dst_pub_, debug_coarse_aligned_pub_, debug_fine_aligned_pub_;
+    ros::Publisher pub_map_;
+    ros::Subscriber sub_initialpose_ ;
     ros::Timer match_timer_;
     // odom, pcd sync subscriber
     std::shared_ptr<message_filters::Synchronizer<odom_pcd_sync_pol>> sub_odom_pcd_sync_ = nullptr;
@@ -89,7 +96,26 @@ private:
     std::shared_ptr<MapMatcher> map_matcher_;
     std::vector<Eigen::Vector3d>  tf_pose_vec;
     Eigen::Matrix4d transform_base_pose;
+
+    Eigen::Matrix4d mat_odom2map_;
+    std::mutex lock_mat_odom2map_;
+    float FOV = 6.0f;        // 视场角 (rad)
+    float FOV_FAR = 200.0f;   // 最大距离
+    bool is_ring_lidar = true; // 环状激光雷达
+    pcl::PointCloud<pcl::PointXYZ>::Ptr saved_map_pcd_xyz;
 public:
+    void CallbackInitialPose(const geometry_msgs::PoseWithCovarianceStamped::ConstPtr &initialpose);
+    std::pair<Eigen::Matrix4d, double> registration_at_scale(
+    const pcl::PointCloud<pcl::PointXYZ>::Ptr& pc_scan,
+    const pcl::PointCloud<pcl::PointXYZ>::Ptr& pc_map,
+    const Eigen::Matrix4d& initial,
+    double scale,
+    double scan_voxel_size,
+    double map_voxel_size);
+    pcl::PointCloud<pcl::PointXYZ>::Ptr crop_global_map_in_FOV(
+    const pcl::PointCloud<pcl::PointXYZ>::Ptr &global_map,
+    const Eigen::Matrix4d &pose_estimation,
+    const Eigen::Matrix4d &cur_odom);
     explicit FastLioLocalizationScQn(const ros::NodeHandle &n_private);
     ~FastLioLocalizationScQn() {};
 

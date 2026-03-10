@@ -106,4 +106,28 @@ inline pcl::PointCloud<PointType>::Ptr voxelizePcd(const pcl::PointCloud<PointTy
     return pcd_out;
 }
 
+inline pcl::PointCloud<pcl::PointXYZ>::Ptr
+convertXYZIToXYZ(const pcl::PointCloud<pcl::PointXYZI> &cloud_in)
+{
+    auto cloud_out = boost::make_shared<pcl::PointCloud<pcl::PointXYZ>>();
+    cloud_out->header   = cloud_in.header; // 直接复制元信息
+    cloud_out->is_dense = cloud_in.is_dense;
+    cloud_out->width    = cloud_in.width;
+    cloud_out->height   = cloud_in.height;
+    cloud_out->points.resize(cloud_in.points.size()); // 一次分配
+
+    // 指针访问，减少函数调用开销
+    const auto* src = cloud_in.points.data();
+    auto* dst = cloud_out->points.data();
+    for (size_t i = 0; i < cloud_in.points.size(); ++i)
+    {
+        dst[i].x = src[i].x;
+        dst[i].y = src[i].y;
+        dst[i].z = src[i].z;
+    }
+
+    return cloud_out;
+}
+
+
 #endif

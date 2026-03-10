@@ -7,6 +7,7 @@
 struct PosePcd
 {
     pcl::PointCloud<PointType> pcd_;
+    pcl::PointCloud<pcl::PointXYZ>::Ptr odom_pcd;
     Eigen::Matrix4d pose_eig_ = Eigen::Matrix4d::Identity();
     Eigen::Matrix4d pose_corrected_eig_ = Eigen::Matrix4d::Identity();
     int idx_;
@@ -46,6 +47,7 @@ inline PosePcd::PosePcd(const nav_msgs::Odometry &odom_in,
     pose_corrected_eig_ = pose_eig_;
     pcl::PointCloud<PointType> tmp_pcd_;
     pcl::fromROSMsg(pcd_in, tmp_pcd_);
+    odom_pcd = convertXYZIToXYZ(tmp_pcd_);
     pcd_ = transformPcd(tmp_pcd_,
                         pose_eig_.inverse()); // FAST-LIO publish data in world
                                               // frame, so save it in LiDAR frame

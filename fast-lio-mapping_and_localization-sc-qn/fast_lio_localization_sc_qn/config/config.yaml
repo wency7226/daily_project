@@ -1,9 +1,9 @@
 basic:
   map_frame: "map"                              # publish frame
-  map_match_hz: 4.0                             # Map match Hz
-  saved_map: "/home/julychen/ros_slam_ws/src/fast-lio-mapping_and_localization-sc-qn/fast_lio_sam_sc_qn/result.bag"          # directory should be in absolute path
+  map_match_hz: 2.0                             # Map match Hz
+  saved_map: "/home/julychen/build/ros1_slam_ws/src/lidarslam/fast-lio-mapping_and_localization-sc-qn/fast_lio_sam_sc_qn/result.bag"          # directory should be in absolute path
   visualize_voxel_size: 0.3                     # voxel size for visualization
-
+  use_location_rviz: true
 keyframe:
   keyframe_threshold: 0.4                       # unit [meter] every this distance, generate keyframe
   num_submap_keyframes: 10                       # how many subkeyframes are merged to ICP with current keyframe (closest-this ~ closest+this, if exists)

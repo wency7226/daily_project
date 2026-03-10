@@ -542,7 +542,7 @@ pcl::PointCloud<pcl::PointXYZ>::Ptr FastLioLocalizationScQn::crop_global_map_in_
 {
     // 1. 计算位姿变换
     Eigen::Matrix4d T_odom_to_base_link = cur_odom;
-    Eigen::Matrix4d T_map_to_base_link = pose_estimation * T_odom_to_base_link;
+    Eigen::Matrix4d T_map_to_base_link = pose_estimation ;
     Eigen::Matrix4d T_base_link_to_map = T_map_to_base_link.inverse();
 
     // 2. 地图点云转换到雷达系

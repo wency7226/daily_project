@@ -4,9 +4,9 @@ basic:
   vis_hz: 1.0                                 # visualize Hz
 
 keyframe:
-  keyframe_threshold: 0.75                     # unit [meter] every this distance, generate keyframe
+  keyframe_threshold: 0.5                     # unit [meter] every this distance, generate keyframe
   num_submap_keyframes: 5                     # how many subkeyframes are merged to ICP with current keyframe (closest-this ~ closest+this, if exists)
-  enable_submap_matching: false               # If it is set to be `true`, submap-level (coarse-to-)fine alignment will be performed
+  enable_submap_matching: true               # If it is set to be `true`, submap-level (coarse-to-)fine alignment will be performed
                                               # note: without Quatro, anyway scan-to-submap matching is performed, as that shows better performance
 
 quatro_nano_gicp_voxel_resolution: 0.3        # voxel resolution to use Quatro and Nano-GICP matching
@@ -47,8 +47,8 @@ result:
   seq_name: "sequence"                       # sequence name for saving scans and corresponding poses
 
 extrinsic:
-  T_imu_to_gravity: [0,1,0,0,
-                      1,0,0,0,
+  T_imu_to_gravity: [1,0,0,0,
+                      0,-1,0,0,
                       0,0,-1,0,
                       0,0,0,1]
 

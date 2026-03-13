@@ -107,6 +107,34 @@ PcdPair LoopClosure::setSrcAndDstCloud(const std::vector<PosePcd> &keyframes,
     return {*voxelizePcd(src_accum, voxel_res), *voxelizePcd(dst_accum, voxel_res)};
 }
 
+int LoopClosure::countCorrespondences(
+        const pcl::PointCloud<PointType>& aligned,
+        const pcl::PointCloud<PointType>::Ptr& target,
+        double max_dist)
+{
+    pcl::KdTreeFLANN<PointType> kdtree;
+    kdtree.setInputCloud(target);
+
+    int valid_corr = 0;
+
+    for (const auto& p : aligned)
+    {
+        std::vector<int> idx(1);
+        std::vector<float> dist(1);
+
+        if (kdtree.nearestKSearch(p, 1, idx, dist) > 0)
+        {
+            if (dist[0] < max_dist * max_dist)
+            {
+                valid_corr++;
+            }
+        }
+    }
+
+    return valid_corr;
+}
+
+
 RegistrationOutput LoopClosure::icpAlignment(const pcl::PointCloud<PointType> &src,
                                              const pcl::PointCloud<PointType> &dst)
 {
@@ -122,7 +150,12 @@ RegistrationOutput LoopClosure::icpAlignment(const pcl::PointCloud<PointType> &s
     nano_gicp_.setInputTarget(dst_cloud);
     nano_gicp_.calculateTargetCovariances();
     nano_gicp_.align(aligned_);
+    valid_corr = countCorrespondences(aligned_, dst_cloud, 0.5);
 
+    ratio = double(valid_corr) / aligned_.size();
+
+    std::cout << "valid correspondences: " << valid_corr << std::endl;
+    std::cout << "ratio: " << ratio << std::endl;
     // handle results
     reg_output.score_ = nano_gicp_.getFitnessScore();
     // if matchness score is lower than threshold, (lower is better)
@@ -154,6 +187,14 @@ RegistrationOutput LoopClosure::coarseToFineAlignment(const pcl::PointCloud<Poin
         const auto quatro_tf_ = reg_output.pose_between_eig_;
         reg_output = fine_output;
         reg_output.pose_between_eig_ = fine_output.pose_between_eig_ * quatro_tf_;
+        std::cout<<"quatro_tf_ = "<<quatro_tf_<<std::endl;
+        std::cout<<"fine_output.pose_between_eig_  = "<<fine_output.pose_between_eig_ <<std::endl;
+        std::cout<<"reg_output.is_converged_ = "<<reg_output.is_converged_<<std::endl;
+        if((fine_output.pose_between_eig_.block<3,1>(0,3)).norm() > 0.2 || valid_corr < 1100 || ratio < 0.6){
+            std::cout<<"threashold not suitable"<<std::endl;
+            reg_output.is_valid_ = false;
+        }
+
     }
     return reg_output;
 }

@@ -109,6 +109,13 @@ public:
     pcl::PointCloud<PointType> getCoarseAlignedCloud();
     pcl::PointCloud<PointType> getFinalAlignedCloud();
     int getClosestKeyframeidx();
+    int countCorrespondences(
+        const pcl::PointCloud<PointType>& aligned,
+        const pcl::PointCloud<PointType>::Ptr& target,
+        double max_dist);
+
+    double ratio  = 0.0;
+    int valid_corr = 0;
     
 };
 

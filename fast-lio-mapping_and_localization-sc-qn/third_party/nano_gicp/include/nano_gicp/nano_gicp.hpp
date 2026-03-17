@@ -105,6 +105,9 @@ public:
     return target_covs_;
   }
 
+  /** 返回最近一次 align 后有效匹配点对数量（距离在 max_correspondence_distance 内的点数） */
+  int getNumValidCorrespondences() const;
+
 protected:
   virtual void computeTransformation(PointCloudSource& output, const Matrix4& guess) override;
 

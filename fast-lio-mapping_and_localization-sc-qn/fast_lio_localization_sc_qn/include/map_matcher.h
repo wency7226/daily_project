@@ -53,6 +53,7 @@ struct QuatroConfig
 
 struct MapMatcherConfig
 {
+    bool use_location_rviz = false;
     bool enable_quatro_ = true;
     int num_submap_keyframes_ = 10;
     double voxel_res_ = 0.1;

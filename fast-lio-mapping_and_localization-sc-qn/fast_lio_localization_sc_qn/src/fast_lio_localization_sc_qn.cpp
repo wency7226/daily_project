@@ -1,6 +1,9 @@
 #include "fast_lio_localization_sc_qn.h"
 #include <pcl/point_types.h>
 #include <pcl/filters/passthrough.h>
+#include <pcl/registration/icp.h>
+
+
 FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_private):
     nh_(n_private)
 {
@@ -47,11 +50,13 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
     nh_.param<double>("/quatro/rotation/gnc_factor", qc.rot_gnc_factor_, 0.25);
     nh_.param<double>("/quatro/rotation/rot_cost_diff_threshold", qc.rot_cost_diff_thr_, 0.25);
     nh_.param<int>("/quatro/rotation/num_max_iter", qc.quatro_max_iter_, 50);
+
+    nh_.param<bool>("/basic/use_location_rviz", mm_config.use_location_rviz, false);
     temp_keyframe_dist_thr_ = keyframe_dist_thr_ ;
     keyframe_dist_thr_ = 0.1;
     ////// Matching init
     map_matcher_ = std::make_shared<MapMatcher>(mm_config);
-
+    pub_map_ = nh_.advertise<sensor_msgs::PointCloud2>("/reloate_map", 1, true);
     ////// Load map
     loadMap(saved_map_path);
 
@@ -79,10 +84,14 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
     sub_odom_pcd_sync_->registerCallback(boost::bind(&FastLioLocalizationScQn::odomPcdCallback, this, _1, _2));
     // Timers at the end
     match_timer_ = nh_.createTimer(ros::Duration(1 / map_match_hz), &FastLioLocalizationScQn::matchingTimerFunc, this);
+    if(mm_config.use_location_rviz){
+        sub_initialpose_ = nh_.subscribe("/initialpose", 50, &FastLioLocalizationScQn::CallbackInitialPose, this);
+    }
+    
     pub_ = nh_.advertise<sensor_msgs::PointCloud2>("/livox/lidar_filter1", 1); 
     ROS_WARN("Main class, starting node...");
 
-    {
+     {
         std::vector<double> ext_T;
 
         nh_.param<std::vector<double>>("/extrinsic/T_imu_to_gravity", ext_T, std::vector<double>(16, 0.0));
@@ -98,7 +107,7 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
         for (int i = 0; i < 16; ++i)
         {
             transform_base_pose(i / 4, i % 4) = ext_T[i];
-            
+
         }
 
         std::cout<<transform_base_pose<<std::endl;
@@ -107,17 +116,54 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
     }
 }
 
+void FastLioLocalizationScQn::CallbackInitialPose(const geometry_msgs::PoseWithCovarianceStamped::ConstPtr &initialpose){
+     std::cout << "mat_odom2map_\n"<< mat_odom2map_ << std::endl;
+     first_relocation_success = false;
+     relocate_success_flag =false;
+     last_corrected_TF_ = Eigen::Matrix4d::Identity();
+     if(!first_relocation_success)
+     {
+         std::cout << "initpose:x y z, x y z w\n"
+                  << initialpose->pose.pose.position.x << " "
+                  << initialpose->pose.pose.position.y << " "
+                  << initialpose->pose.pose.position.z << " "
+                  << initialpose->pose.pose.orientation.x << " "
+                  << initialpose->pose.pose.orientation.y << " "
+                  << initialpose->pose.pose.orientation.z << " "
+                  << initialpose->pose.pose.orientation.w << std::endl;
+        
+        Eigen::Quaterniond rotation_q;
+        rotation_q.w() = initialpose->pose.pose.orientation.w;
+        rotation_q.x() = initialpose->pose.pose.orientation.x;
+        rotation_q.y() = initialpose->pose.pose.orientation.y;
+        rotation_q.z() = initialpose->pose.pose.orientation.z;
+        Eigen::Matrix4d mat_initialpose_ = Eigen::Matrix4d::Identity();
+        mat_initialpose_.block<3, 3>(0, 0) = rotation_q.matrix();
+        mat_initialpose_.block<3, 1>(0, 3) = Eigen::Vector3d(initialpose->pose.pose.position.x, initialpose->pose.pose.position.y, initialpose->pose.pose.position.z);
+        
+        mat_initialpose_ = transform_base_pose.inverse() * mat_initialpose_ * transform_base_pose;
+        lock_mat_odom2map_.lock();
+        mat_odom2map_ = mat_initialpose_;
+        lock_mat_odom2map_.unlock();
+        std::cout << "\n\n*** update mat_odom2map_ = " << std::endl;
+        
+     }
+}
+
 void FastLioLocalizationScQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &odom_msg, const sensor_msgs::PointCloud2ConstPtr &pcd_msg)
 {
     PosePcd current_frame = PosePcd(*odom_msg, *pcd_msg, current_keyframe_idx_); // to be checked if keyframe or not
     //// 1. realtime pose = last TF * odom
-    current_frame.pose_corrected_eig_ = last_corrected_TF_ * current_frame.pose_eig_;
+    {
+        std::lock_guard<std::mutex> lock(pose_mutex_);
+        current_frame.pose_corrected_eig_ = last_corrected_TF_ * current_frame.pose_eig_;
+    }
+    
     auto temp_pose_corrected_eig_ = transform_base_pose * current_frame.pose_corrected_eig_ * transform_base_pose.inverse();
     geometry_msgs::PoseStamped current_pose_stamped_ = poseEigToPoseStamped(temp_pose_corrected_eig_, map_frame_);
     
     realtime_pose_pub_.publish(current_pose_stamped_);
     
-
     //if(first_relocation_success)
     {
         keyframe_dist_thr_ = temp_keyframe_dist_thr_;
@@ -144,8 +190,6 @@ void FastLioLocalizationScQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &
         pubMapOdom.publish(odomAftMapped);
 
 
-
-        
         // 创建过滤后的点云
         pcl::PointCloud<pcl::PointXYZI>::Ptr cloud_ptr = current_frame.pcd_.makeShared();
 
@@ -171,16 +215,16 @@ void FastLioLocalizationScQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &
         }
         current_keyframe_idx_++;
         //// 2. vis
-        {
-            std::lock_guard<std::mutex> lock(vis_mutex_);
-            updateOdomsAndPaths(current_frame);
-        }
+        // {
+        //     std::lock_guard<std::mutex> lock(vis_mutex_);
+        //     updateOdomsAndPaths(current_frame);
+        // }
         is_initialized_ = true;
     }
     else
     {
         //// 1. check if keyframe
-        if (checkIfKeyframe(current_frame, last_keyframe_))
+        //if (checkIfKeyframe(current_frame, last_keyframe_))
         {
             // 2. if so, save
             {
@@ -189,10 +233,10 @@ void FastLioLocalizationScQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &
             }
             current_keyframe_idx_++;
             //// 3. vis
-            {
-                std::lock_guard<std::mutex> lock(vis_mutex_);
-                updateOdomsAndPaths(current_frame);
-            }
+            // {
+            //     std::lock_guard<std::mutex> lock(vis_mutex_);
+            //     updateOdomsAndPaths(current_frame);
+            // }
         }
     }
     return;
@@ -218,23 +262,56 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
     {
         return; // already processed or initial keyframe
     }
-    std::cout<<"saved_map_from_bag_ size = "<<saved_map_from_bag_.size()<<std::endl;
+
     static int count_failure = 0;
     RegistrationOutput reg_output;
     if(!first_relocation_success){
-            //// 2. detect match and calculate TF
+
+        if(!map_matcher_->config_.use_location_rviz){
+                //// 2. detect match and calculate TF
         // from last_keyframe_copy keyframe to map (saved keyframes) in threshold radius, get the closest keyframe
-        int closest_keyframe_idx = map_matcher_->fetchClosestKeyframeIdx(last_keyframe_copy, saved_map_from_bag_);
-        if (closest_keyframe_idx < 0)
-        {
-            std::cout<<"closest_keyframe_idx < 0 "<<std::endl;
-            return; // if no matched candidate
+            int closest_keyframe_idx = map_matcher_->fetchClosestKeyframeIdx(last_keyframe_copy, saved_map_from_bag_);
+            if (closest_keyframe_idx < 0)
+            {
+                return; // if no matched candidate
+            }
+            // Quatro + NANO-GICP to check match (from current_keyframe to closest keyframe in saved map)
+            reg_output = map_matcher_->performMapMatcher(last_keyframe_copy,
+                                                        saved_map_from_bag_,
+                                                    closest_keyframe_idx);
+        }else{
+            Eigen::Matrix4d temp_pose = Eigen::Matrix4d::Identity();
+            {
+                lock_mat_odom2map_.lock();
+                temp_pose = mat_odom2map_ ;
+                lock_mat_odom2map_.unlock();
+            }
+         
+            pcl::PointCloud<pcl::PointXYZ>::Ptr local_map = crop_global_map_in_FOV(saved_map_pcd_xyz,temp_pose,last_keyframe_copy.pose_eig_);
+            std::cout<<"local_map->size() = "<<local_map->size()<<std::endl;
+
+            if(local_map->size()> 1000){
+                pcl::PointCloud<pcl::PointXYZ>::Ptr base_pcd = convertXYZIToXYZ(last_keyframe_copy.pcd_);
+                auto [result_transform, fitness] = registration_at_scale(base_pcd,local_map,temp_pose,4.0,0.1,0.1);
+                std::cout<<"fitness = "<<fitness<<std::endl;
+                if(fitness < 2){
+                    auto [result_transform_1, fitness_1] = registration_at_scale(base_pcd,local_map,result_transform,1.0,0.1,0.1);
+                    if(fitness_1 <  1.5){
+                        reg_output.is_valid_ = true;
+                        reg_output.pose_between_eig_ = result_transform_1 * last_keyframe_copy.pose_eig_.inverse();;
+                    }else{
+                    reg_output.is_valid_ = false;
+                }
+                }else{
+                    reg_output.is_valid_ = false;
+                }
+            }else{
+                reg_output.is_valid_ = false;
+            }  
+            
+            
         }
-        // Quatro + NANO-GICP to check match (from current_keyframe to closest keyframe in saved map)
-        reg_output = map_matcher_->performMapMatcher(last_keyframe_copy,
-                                                    saved_map_from_bag_,
-                                                   closest_keyframe_idx);
-        std::cout<<"reg_output vailed flag = "<<reg_output.is_valid_<<std::endl;
+        
             
     }else{
         
@@ -252,10 +329,8 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
                                                                 map_matcher_->config_.num_submap_keyframes_,
                                                                 map_matcher_->config_.voxel_res_,
                                                                 map_matcher_->config_.enable_quatro_);
+
         reg_output =  map_matcher_->icpAlignment(src_cloud, dst_cloud);
-        // reg_output = map_matcher_->performMapMatcher(last_keyframe_copy,
-        //                                             saved_map_from_bag_,
-        //                                            *nearest_indices.begin());
         std::cerr<<"-------------------submap matches------------------"<<std::endl;
     }
     
@@ -265,20 +340,30 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
     {
         count_failure = 0;
         ROS_INFO("\033[1;32mMap matching accepted. Score: %.3f\033[0m", reg_output.score_);
+        //std::cout<<"[1;32mMap matching accepted. Score: "<<reg_output.score_<<std::endl;
         
         if(!first_relocation_success){
             tf_pose_vec.push_back(reg_output.pose_between_eig_.block<3,1>(0,3));
         
             if(tf_pose_vec.size() >= 2 ){
-                if( 0.2 > (tf_pose_vec[1] - tf_pose_vec[0]).norm()){
+                double threashold_distance = 0;
+                if(map_matcher_->config_.use_location_rviz){
+                    threashold_distance = 1;
+                }else{
+                    threashold_distance = 0.05;
+                }
+
+                if( threashold_distance > (tf_pose_vec[1] - tf_pose_vec[0]).norm()){
                     ROS_INFO("\033[loopclouse success]");
                     relocate_success_flag = true;
                     tf_pose_vec.clear();
                     tf_pose_vec.resize(0);
+                    std::cerr<<"finisher relocoate"<<std::endl;
+                    std::cout<<" (tf_pose_vec[1] - tf_pose_vec[0]).norm() = "<< (tf_pose_vec[1] - tf_pose_vec[0]).norm()<<std::endl;
                     
                 }else{
-                    ROS_INFO("\033[reject loopclouse]");
-                    std::cout<<"first = "<< tf_pose_vec[0]<<" second = "<<tf_pose_vec[1]<<std::endl;
+                    ROS_INFO("\033[1;31m[reject loopclouse]\033[0m");
+                    std::cout<<"first = "<< tf_pose_vec[0].transpose()<<std::endl<<" second = "<<tf_pose_vec[1].transpose()<<std::endl;
                     tf_pose_vec.erase(tf_pose_vec.begin());
                 }
             }
@@ -289,15 +374,31 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
         if(relocate_success_flag)
         {
             first_relocation_success = true;
+
+            std::lock_guard<std::mutex> lock(pose_mutex_);
             last_corrected_TF_ = reg_output.pose_between_eig_ * last_corrected_TF_; // update TF
             Eigen::Matrix4d TFed_pose = reg_output.pose_between_eig_ * last_keyframe_copy.pose_corrected_eig_;
             // correct poses in vis data
             {
+         
                 auto temp_pose_eig_ = transform_base_pose * TFed_pose * transform_base_pose.inverse();
+               
                 //auto temp_pose_corrected_eig_ = transform_base_pose * pose_pcd_in.pose_corrected_eig_ * transform_base_pose.inverse();
                 std::lock_guard<std::mutex> lock(vis_mutex_);
-                corrected_odoms_.points[last_keyframe_copy.idx_] = pcl::PointXYZ(temp_pose_eig_(0, 3), temp_pose_eig_(1, 3), temp_pose_eig_(2, 3));
-                corrected_odom_path_.poses[last_keyframe_copy.idx_] = poseEigToPoseStamped(temp_pose_eig_, map_frame_);
+                if(corrected_odoms_.points.size() > 0){
+                    pcl::PointXYZ last_point = corrected_odoms_.points.back();
+                    if( std::sqrt(std::pow(last_point.x - temp_pose_eig_(0, 3),2) + std::pow(last_point.y - temp_pose_eig_(1, 3),2) +
+                        std::pow(last_point.z - temp_pose_eig_(2, 3),2)) > 0.1){
+                            corrected_odoms_.points.emplace_back(pcl::PointXYZ(temp_pose_eig_(0, 3), temp_pose_eig_(1, 3), temp_pose_eig_(2, 3)));
+                        corrected_odom_path_.poses.emplace_back(poseEigToPoseStamped(temp_pose_eig_, map_frame_));
+                    }
+                }
+                else{
+                    corrected_odoms_.points.emplace_back(pcl::PointXYZ(temp_pose_eig_(0, 3), temp_pose_eig_(1, 3), temp_pose_eig_(2, 3)));
+                    corrected_odom_path_.poses.emplace_back(poseEigToPoseStamped(temp_pose_eig_, map_frame_));
+                }
+                
+      
             }   
             // map matches
             //matched_pairs_xyz_.push_back({corrected_odoms_.points[last_keyframe_copy.idx_], raw_odoms_.points[last_keyframe_copy.idx_]}); // for vis
@@ -305,18 +406,16 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
         }
         
     }else{
-        if(count_failure >= 40){
+        if(count_failure >= 80){
             relocate_success_flag =false;
             first_relocation_success =  false;
+            ROS_INFO("\033[1;31m[reset relocation ,use SC matches fuction]\033[0m");
         }
         count_failure++;
+        ROS_INFO("\033[1;31m[matches failure]\033[0m");
+        
     }
     high_resolution_clock::time_point t2_ = high_resolution_clock::now();
-
-    debug_src_pub_.publish(pclToPclRos(map_matcher_->getSourceCloud(), map_frame_));
-    debug_dst_pub_.publish(pclToPclRos(map_matcher_->getTargetCloud(), map_frame_));
-    debug_coarse_aligned_pub_.publish(pclToPclRos(map_matcher_->getCoarseAlignedCloud(), map_frame_));
-    debug_fine_aligned_pub_.publish(pclToPclRos(map_matcher_->getFinalAlignedCloud(), map_frame_));
 
     // publish odoms and paths
     {
@@ -337,7 +436,10 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
         saved_map_vis_switch_ = true;
     }
     high_resolution_clock::time_point t3_ = high_resolution_clock::now();
-    ROS_INFO("Matching: %.1fms, vis: %.1fms",
+    // ROS_INFO("Matching: %.1fms, vis: %.1fms",
+    //          duration_cast<microseconds>(t2_ - t1_).count() / 1e3,
+    //          duration_cast<microseconds>(t3_ - t2_).count() / 1e3);
+    printf("Matching: %.1fms, vis: %.1fms",
              duration_cast<microseconds>(t2_ - t1_).count() / 1e3,
              duration_cast<microseconds>(t3_ - t2_).count() / 1e3);
     return;
@@ -438,6 +540,116 @@ void FastLioLocalizationScQn::loadMap(const std::string &saved_map_path)
     kdtree.setInputCloud(pose_cloud);
 
     saved_map_pcd_ = *voxelizePcd(saved_map_pcd_, voxel_res_);
+    std::cerr<<"load map finisher"<<std::endl;
+
+    saved_map_pcd_xyz = convertXYZIToXYZ(saved_map_pcd_);
+    sensor_msgs::PointCloud2 pc2_map;
+    pcl::toROSMsg(*saved_map_pcd_xyz, pc2_map);
+    std::cerr<<"saved_map_pcd_xyz points size = "<<saved_map_pcd_xyz->size()<<std::endl;
+    pc2_map.header.frame_id = "map";
+    pc2_map.header.stamp = ros::Time::now();
+    if (pub_map_) {
+        //pub_map_.publish(pc2_map);
+    } else {
+        ROS_ERROR("Publisher not initialized!");
+    }
+  
     bag.close();
     return;
+}
+
+// 将全局地图裁剪到FOV内
+pcl::PointCloud<pcl::PointXYZ>::Ptr FastLioLocalizationScQn::crop_global_map_in_FOV(
+    const pcl::PointCloud<pcl::PointXYZ>::Ptr &global_map,
+    const Eigen::Matrix4d &pose_estimation,
+    const Eigen::Matrix4d &cur_odom)
+{
+    // 1. 计算位姿变换
+    Eigen::Matrix4d T_odom_to_base_link = cur_odom;
+    Eigen::Matrix4d T_map_to_base_link = pose_estimation * T_odom_to_base_link ;
+    Eigen::Matrix4d T_base_link_to_map = T_map_to_base_link.inverse();
+
+    // 2. 地图点云转换到雷达系
+    pcl::PointCloud<pcl::PointXYZ>::Ptr map_in_base(new pcl::PointCloud<pcl::PointXYZ>());
+    pcl::transformPointCloud(*global_map, *map_in_base, T_base_link_to_map);
+
+    // 3. 根据FOV过滤点
+    pcl::PointIndices::Ptr inliers(new pcl::PointIndices());
+    for (size_t i = 0; i < map_in_base->points.size(); ++i) {
+        const auto &p = map_in_base->points[i];
+
+        float dist = std::sqrt(p.x * p.x + p.y * p.y);
+        float angle = std::fabs(std::atan2(p.y, p.x)); // [-pi, pi] → [0, pi]
+
+        if (FOV > M_PI) {
+            // 环状雷达：仅过滤距离
+            if (dist < FOV_FAR && angle < FOV / 2.0f) {
+                inliers->indices.push_back(i);
+            }
+        } else {
+            // 非环状雷达：仅保留前方一定范围
+            if (p.x > 0 && p.x < FOV_FAR && angle < FOV / 2.0f) {
+                inliers->indices.push_back(i);
+            }
+        }
+    }
+        // 4. 提取FOV内点
+    pcl::PointCloud<pcl::PointXYZ>::Ptr map_in_FOV(new pcl::PointCloud<pcl::PointXYZ>());
+    pcl::ExtractIndices<pcl::PointXYZ> extract;
+    extract.setInputCloud(map_in_base);
+    extract.setIndices(inliers);
+    extract.filter(*map_in_FOV);
+
+    pcl::PointCloud<pcl::PointXYZ>::Ptr map_in_FOV_map(new pcl::PointCloud<pcl::PointXYZ>());
+    pcl::transformPointCloud(*map_in_FOV, *map_in_FOV_map, T_map_to_base_link);
+
+    return map_in_FOV_map;
+}
+
+std::pair<Eigen::Matrix4d, double> FastLioLocalizationScQn::registration_at_scale(
+    const pcl::PointCloud<pcl::PointXYZ>::Ptr& pc_scan,
+    const pcl::PointCloud<pcl::PointXYZ>::Ptr& pc_map,
+    const Eigen::Matrix4d& initial,
+    double scale,
+    double scan_voxel_size,
+    double map_voxel_size)
+{
+    // ===== 1. 体素下采样 =====
+    pcl::VoxelGrid<pcl::PointXYZ> voxel_filter; 
+    pcl::PointCloud<pcl::PointXYZ>::Ptr scan_ds(new pcl::PointCloud<pcl::PointXYZ>);
+    pcl::PointCloud<pcl::PointXYZ>::Ptr map_ds(new pcl::PointCloud<pcl::PointXYZ>);
+
+    voxel_filter.setLeafSize(scan_voxel_size * scale,
+                             scan_voxel_size * scale,
+                             scan_voxel_size * scale);
+ 
+    voxel_filter.setInputCloud(pc_scan);
+    
+    voxel_filter.filter(*scan_ds);
+    std::cout<<"scan_ds size = "<<scan_ds->size()<<std::endl;
+    voxel_filter.setLeafSize(map_voxel_size * scale,
+                             map_voxel_size * scale,
+                             map_voxel_size * scale);
+    voxel_filter.setInputCloud(pc_map);
+    voxel_filter.filter(*map_ds);
+    std::cout<<"map_ds size = "<<map_ds->size()<<std::endl;
+
+    // ===== 2. ICP 配置 =====
+    pcl::IterativeClosestPoint<pcl::PointXYZ, pcl::PointXYZ> icp;
+    icp.setInputSource(scan_ds);
+    icp.setInputTarget(map_ds);
+    icp.setMaxCorrespondenceDistance(1.0 * scale);  // 对应 Python 中的 1.0 * scale
+    icp.setMaximumIterations(40);
+    Eigen::Matrix4f initial_f = initial.cast<float>();
+    icp.align(*scan_ds, initial_f);  // initial 初始位姿
+
+    // ===== 3. 返回变换矩阵和 fitness =====
+    Eigen::Matrix4f transformation = icp.getFinalTransformation();
+    double fitness = icp.getFitnessScore();  // 越小越好
+    Eigen::Matrix4d result_transform = transformation.cast<double>();
+    if(icp.hasConverged()){
+        std::cout<<"fitness = "<<fitness<<std::endl;
+        fitness = 0.1;
+    }
+    return {result_transform, fitness,};
 }

@@ -7,7 +7,7 @@
 <param name="file_name" value= "result" />
 <!-- 选取的范围　最小的高度-->
 
-<param name="thre_z_min" value= "-0.6" />
+<param name="thre_z_min" value= "-1.2" />
 <!-- 选取的范围　最大的高度-->
 <param name="thre_z_max" value= "1.5" />
 <!--0 选取高度范围内的，１选取高度范围外的-->

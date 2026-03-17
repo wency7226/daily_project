@@ -99,8 +99,8 @@ private:
 
     Eigen::Matrix4d mat_odom2map_;
     std::mutex lock_mat_odom2map_;
-    float FOV = 6.0f;        // 视场角 (rad)
-    float FOV_FAR = 200.0f;   // 最大距离
+    float FOV = 6.28f;        // 视场角 (rad)
+    float FOV_FAR = 60.0f;   // 最大距离
     bool is_ring_lidar = true; // 环状激光雷达
     pcl::PointCloud<pcl::PointXYZ>::Ptr saved_map_pcd_xyz;
 public:

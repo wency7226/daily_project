@@ -125,7 +125,11 @@ RegistrationOutput MapMatcher::icpAlignment(const pcl::PointCloud<PointType> &sr
     nano_gicp_.setInputTarget(dst_cloud);
     nano_gicp_.calculateTargetCovariances();
     nano_gicp_.align(aligned_);
+    valid_corr = countCorrespondences(aligned_, dst_cloud, 0.5);
 
+    ratio = double(valid_corr) / aligned_.size();
+    // std::cout << "valid correspondences: " << valid_corr << std::endl;
+    // std::cout << "ratio: " << ratio << std::endl;
     // handle results
     reg_output.score_ = nano_gicp_.getFitnessScore();
     // if matchness score is lower than threshold, (lower is better)
@@ -135,11 +139,46 @@ RegistrationOutput MapMatcher::icpAlignment(const pcl::PointCloud<PointType> &sr
         reg_output.is_converged_ = true;
         reg_output.pose_between_eig_ = nano_gicp_.getFinalTransformation().cast<double>();
     }
+
+    if( ratio < 0.6){
+        std::cout<<"valid_corr = "<<valid_corr<<" ; ratio = "<<ratio<<std::endl;
+        //std::cout<<"threashold not suitable"<<std::endl;
+        reg_output.is_valid_ = false;
+    }
+
     return reg_output;
 }
 
+
+int MapMatcher::countCorrespondences(
+        const pcl::PointCloud<PointType>& aligned,
+        const pcl::PointCloud<PointType>::Ptr& target,
+        double max_dist)
+{
+    pcl::KdTreeFLANN<PointType> kdtree;
+    kdtree.setInputCloud(target);
+
+    int valid_corr = 0;
+
+    for (const auto& p : aligned)
+    {
+        std::vector<int> idx(1);
+        std::vector<float> dist(1);
+
+        if (kdtree.nearestKSearch(p, 1, idx, dist) > 0)
+        {
+            if (dist[0] < max_dist * max_dist)
+            {
+                valid_corr++;
+            }
+        }
+    }
+
+    return valid_corr;
+}
+
 RegistrationOutput MapMatcher::coarseToFineAlignment(const pcl::PointCloud<PointType> &src,
-                                                     const pcl::PointCloud<PointType> &dst)
+                                                     const pcl::PointCloud<PointType> &dst,bool use_twice_verify)
 {
     RegistrationOutput reg_output;
     coarse_aligned_.clear();
@@ -157,13 +196,25 @@ RegistrationOutput MapMatcher::coarseToFineAlignment(const pcl::PointCloud<Point
         const auto quatro_tf_ = reg_output.pose_between_eig_;
         reg_output = fine_output;
         reg_output.pose_between_eig_ = fine_output.pose_between_eig_ * quatro_tf_;
+        double second_matches_drift = (fine_output.pose_between_eig_.block<3,1>(0,3)).norm();
+        //std::cout<<"second_matches_drift = "<<second_matches_drift<<"  ; reg_output.score = "<<reg_output.score_<<std::endl;
+        if(use_twice_verify){
+
+            if(second_matches_drift > 0.3 || ratio < 0.6){
+                std::cout<<"threashold not suitable"<<std::endl;
+                std::cout<<"second_matches_drift = "<<second_matches_drift<<"  ; reg_output.score = "<<reg_output.score_<<std::endl;
+                reg_output.is_valid_ = false;
+            }
+        }
+        
     }
     return reg_output;
 }
 
 RegistrationOutput MapMatcher::performMapMatcher(const PosePcd &query_keyframe,
                                                  const std::vector<PosePcdReduced> &saved_keyframes,
-                                                 const int closest_keyframe_idx)
+                                                 const int closest_keyframe_idx,
+                                                 bool use_twice_verify )
 {
     RegistrationOutput reg_output;
     closest_keyframe_idx_ = closest_keyframe_idx;
@@ -185,7 +236,7 @@ RegistrationOutput MapMatcher::performMapMatcher(const PosePcd &query_keyframe,
         {
             std::cout << "\033[1;35mExecute coarse-to-fine alignment: "
                       << src_cloud.size() << " vs " << dst_cloud.size() << "\033[0m\n";
-            return coarseToFineAlignment(src_cloud, dst_cloud);
+            return coarseToFineAlignment(src_cloud, dst_cloud,use_twice_verify);
         }
         else
         {

@@ -85,7 +85,6 @@ private:
     ros::Publisher corrected_current_pcd_pub_, realtime_pose_pub_, map_match_pub_,pubMapOdom;
     ros::Publisher saved_map_pub_;
     ros::Publisher debug_src_pub_, debug_dst_pub_, debug_coarse_aligned_pub_, debug_fine_aligned_pub_;
-    ros::Publisher pub_map_;
     ros::Subscriber sub_initialpose_ ;
     ros::Timer match_timer_;
     // odom, pcd sync subscriber
@@ -99,6 +98,7 @@ private:
 
     Eigen::Matrix4d mat_odom2map_;
     std::mutex lock_mat_odom2map_;
+    double failure_count_distance_thr_ = 0.5;  // 失败计数的最小位移阈值（m），避免原地抖动导致快速累积失败
     float FOV = 6.28f;        // 视场角 (rad)
     float FOV_FAR = 60.0f;   // 最大距离
     bool is_ring_lidar = true; // 环状激光雷达
@@ -159,6 +159,7 @@ private:
     bool relocate_success_flag = false;
     nav_msgs::Odometry odomAftMapped;
     ros::Publisher pub_;
+   
 };
 
 #endif

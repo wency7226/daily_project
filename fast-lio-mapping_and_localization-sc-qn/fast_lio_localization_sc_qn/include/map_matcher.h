@@ -98,15 +98,22 @@ public:
     RegistrationOutput icpAlignment(const pcl::PointCloud<PointType> &src,
                                     const pcl::PointCloud<PointType> &dst);
     RegistrationOutput coarseToFineAlignment(const pcl::PointCloud<PointType> &src,
-                                             const pcl::PointCloud<PointType> &dst);
+                                             const pcl::PointCloud<PointType> &dst,bool use_twice_verify);
     RegistrationOutput performMapMatcher(const PosePcd &query_keyframe,
                                          const std::vector<PosePcdReduced> &saved_keyframes,
-                                         const int closest_keyframe_idx);
+                                         const int closest_keyframe_idx,
+                                         bool use_twice_verify);
     pcl::PointCloud<PointType> getSourceCloud();
     pcl::PointCloud<PointType> getTargetCloud();
     pcl::PointCloud<PointType> getCoarseAlignedCloud();
     pcl::PointCloud<PointType> getFinalAlignedCloud();
     int getClosestKeyframeidx();
+    int countCorrespondences(
+        const pcl::PointCloud<PointType>& aligned,
+        const pcl::PointCloud<PointType>::Ptr& target,
+        double max_dist);
+    double ratio  = 0.0;
+    int valid_corr = 0;
     MapMatcherConfig config_;
 };
 

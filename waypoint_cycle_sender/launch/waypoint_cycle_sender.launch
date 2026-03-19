@@ -1,0 +1,13 @@
+<launch>
+  <node pkg="waypoint_cycle_sender" type="waypoint_cycle_sender_node" name="waypoint_cycle_sender" output="screen">
+    <rosparam command="load" file="$(find waypoint_cycle_sender)/config/waypoints.yaml" />
+    <param name="move_base_action" value="move_base" />
+    <param name="frame_id" value="map" />
+    <param name="server_wait_s" value="10.0" />
+    <param name="goal_timeout_s" value="180.0" />
+    <param name="retry_delay_s" value="1.0" />
+    <param name="loop_forever" value="true" />
+    <param name="failure_log" value="/tmp/waypoint_failures.log" />
+  </node>
+</launch>
+

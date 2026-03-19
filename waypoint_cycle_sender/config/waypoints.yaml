@@ -1,0 +1,15 @@
+waypoints: [
+  0.0, 0.0, 0.0,
+  2.0, 0.0, 0.0,
+  2.0, 2.0, 1.57,
+  0.0, 2.0, 3.14
+]
+
+# move_base_action: "move_base"
+# frame_id: "map"
+# server_wait_s: 10.0
+# goal_timeout_s: 180.0
+# retry_delay_s: 1.0
+# loop_forever: true
+# failure_log: "/tmp/waypoint_failures.log"
+

@@ -52,11 +52,11 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
     nh_.param<int>("/quatro/rotation/num_max_iter", qc.quatro_max_iter_, 50);
 
     nh_.param<bool>("/basic/use_location_rviz", mm_config.use_location_rviz, false);
+    nh_.param<double>("/match/failure_count_distance_thr", failure_count_distance_thr_, 0.5);
     temp_keyframe_dist_thr_ = keyframe_dist_thr_ ;
     keyframe_dist_thr_ = 0.1;
     ////// Matching init
     map_matcher_ = std::make_shared<MapMatcher>(mm_config);
-    pub_map_ = nh_.advertise<sensor_msgs::PointCloud2>("/reloate_map", 1, true);
     ////// Load map
     loadMap(saved_map_path);
 
@@ -153,7 +153,8 @@ void FastLioLocalizationScQn::CallbackInitialPose(const geometry_msgs::PoseWithC
 void FastLioLocalizationScQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &odom_msg, const sensor_msgs::PointCloud2ConstPtr &pcd_msg)
 {
     PosePcd current_frame = PosePcd(*odom_msg, *pcd_msg, current_keyframe_idx_); // to be checked if keyframe or not
-    //// 1. realtime pose = last TF * odom
+
+    // 1. realtime pose = last TF * odom
     {
         std::lock_guard<std::mutex> lock(pose_mutex_);
         current_frame.pose_corrected_eig_ = last_corrected_TF_ * current_frame.pose_eig_;
@@ -192,10 +193,8 @@ void FastLioLocalizationScQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &
 
         // 创建过滤后的点云
         pcl::PointCloud<pcl::PointXYZI>::Ptr cloud_ptr = current_frame.pcd_.makeShared();
-
         sensor_msgs::PointCloud2 output_cloud;
         pcl::toROSMsg(*cloud_ptr, output_cloud);
-        // output_cloud.header = input_cloud->header;
         Eigen::Matrix4d pose_corrected_eig_ = Eigen::Matrix4d::Identity();
         auto msg = pclToPclRos(transformPcd(*cloud_ptr, transform_base_pose), "body");
         msg.header.stamp = odom_msg->header.stamp;
@@ -249,7 +248,6 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
         return;
     }
 	
-	
     //// 1. copy not processed keyframes
     high_resolution_clock::time_point t1_ = high_resolution_clock::now();
     PosePcd last_keyframe_copy;
@@ -278,7 +276,7 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
             // Quatro + NANO-GICP to check match (from current_keyframe to closest keyframe in saved map)
             reg_output = map_matcher_->performMapMatcher(last_keyframe_copy,
                                                         saved_map_from_bag_,
-                                                    closest_keyframe_idx);
+                                                    closest_keyframe_idx,false);
         }else{
             Eigen::Matrix4d temp_pose = Eigen::Matrix4d::Identity();
             {
@@ -309,7 +307,6 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
                 reg_output.is_valid_ = false;
             }  
             
-            
         }
         
             
@@ -329,23 +326,21 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
                                                                 map_matcher_->config_.num_submap_keyframes_,
                                                                 map_matcher_->config_.voxel_res_,
                                                                 map_matcher_->config_.enable_quatro_);
-
-        reg_output =  map_matcher_->icpAlignment(src_cloud, dst_cloud);
+        
+        reg_output =  map_matcher_->coarseToFineAlignment(src_cloud, dst_cloud,true);
         std::cerr<<"-------------------submap matches------------------"<<std::endl;
     }
     
-
     //// 3. handle corrected results
-    if (reg_output.is_valid_) // TF the pose with the result of match
+    if (reg_output.is_valid_ ) // TF the pose with the result of match
     {
         count_failure = 0;
         ROS_INFO("\033[1;32mMap matching accepted. Score: %.3f\033[0m", reg_output.score_);
-        //std::cout<<"[1;32mMap matching accepted. Score: "<<reg_output.score_<<std::endl;
         
         if(!first_relocation_success){
             tf_pose_vec.push_back(reg_output.pose_between_eig_.block<3,1>(0,3));
         
-            if(tf_pose_vec.size() >= 2 ){
+            if(tf_pose_vec.size() >= 4 ){
                 double threashold_distance = 0;
                 if(map_matcher_->config_.use_location_rviz){
                     threashold_distance = 1;
@@ -353,37 +348,37 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
                     threashold_distance = 0.05;
                 }
 
-                if( threashold_distance > (tf_pose_vec[1] - tf_pose_vec[0]).norm()){
+                double max_pairwise_dist = 0.0;
+                for (size_t i = 0; i < tf_pose_vec.size(); ++i) {
+                    for (size_t j = i + 1; j < tf_pose_vec.size(); ++j) {
+                        max_pairwise_dist = std::max(max_pairwise_dist, (tf_pose_vec[j] - tf_pose_vec[i]).norm());
+                    }
+                }
+
+                if( threashold_distance > max_pairwise_dist){
                     ROS_INFO("\033[loopclouse success]");
                     relocate_success_flag = true;
                     tf_pose_vec.clear();
                     tf_pose_vec.resize(0);
-                    std::cerr<<"finisher relocoate"<<std::endl;
-                    std::cout<<" (tf_pose_vec[1] - tf_pose_vec[0]).norm() = "<< (tf_pose_vec[1] - tf_pose_vec[0]).norm()<<std::endl;
                     
                 }else{
                     ROS_INFO("\033[1;31m[reject loopclouse]\033[0m");
-                    std::cout<<"first = "<< tf_pose_vec[0].transpose()<<std::endl<<" second = "<<tf_pose_vec[1].transpose()<<std::endl;
                     tf_pose_vec.erase(tf_pose_vec.begin());
                 }
+                std::cout<<" max_pairwise_dist = "<< max_pairwise_dist <<std::endl;
             }
         }
         
-        // if( reg_output.score_ > 0.5)
-
-        if(relocate_success_flag)
+        if(relocate_success_flag )
         {
-            first_relocation_success = true;
-
             std::lock_guard<std::mutex> lock(pose_mutex_);
             last_corrected_TF_ = reg_output.pose_between_eig_ * last_corrected_TF_; // update TF
             Eigen::Matrix4d TFed_pose = reg_output.pose_between_eig_ * last_keyframe_copy.pose_corrected_eig_;
+            first_relocation_success = true; 
             // correct poses in vis data
             {
          
                 auto temp_pose_eig_ = transform_base_pose * TFed_pose * transform_base_pose.inverse();
-               
-                //auto temp_pose_corrected_eig_ = transform_base_pose * pose_pcd_in.pose_corrected_eig_ * transform_base_pose.inverse();
                 std::lock_guard<std::mutex> lock(vis_mutex_);
                 if(corrected_odoms_.points.size() > 0){
                     pcl::PointXYZ last_point = corrected_odoms_.points.back();
@@ -399,20 +394,30 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
                 }
                 
       
-            }   
-            // map matches
-            //matched_pairs_xyz_.push_back({corrected_odoms_.points[last_keyframe_copy.idx_], raw_odoms_.points[last_keyframe_copy.idx_]}); // for vis
-            // map_match_pub_.publish(getMatchMarker(matched_pairs_xyz_));
+            }  
         }
         
     }else{
-        if(count_failure >= 80){
+        if(count_failure >= 200){
             relocate_success_flag =false;
             first_relocation_success =  false;
             ROS_INFO("\033[1;31m[reset relocation ,use SC matches fuction]\033[0m");
         }
-        count_failure++;
-        ROS_INFO("\033[1;31m[matches failure]\033[0m");
+        // 只有移动超过一定距离才累加失败次数，避免原地抖动/短时间连续失败导致快速触发 reset
+        static bool has_last_fail_pos = false;
+        static Eigen::Vector3d last_fail_pos = Eigen::Vector3d::Zero();
+        Eigen::Vector3d cur_pos = last_keyframe_copy.pose_corrected_eig_.block<3,1>(0,3);
+        double moved = (!has_last_fail_pos) ? 1e9 : (cur_pos - last_fail_pos).norm();
+        if (!has_last_fail_pos || moved > failure_count_distance_thr_) {
+            count_failure++;
+            last_fail_pos = cur_pos;
+            has_last_fail_pos = true;
+            ROS_INFO("\033[1;31m[matches failure]\033[0m count_failure=%d (moved=%.3f > thr=%.3f)",
+                     count_failure, moved, failure_count_distance_thr_);
+        } else {
+            ROS_INFO("\033[1;31m[matches failure]\033[0m (no count, moved=%.3f <= thr=%.3f)",
+                     moved, failure_count_distance_thr_);
+        }
         
     }
     high_resolution_clock::time_point t2_ = high_resolution_clock::now();
@@ -436,12 +441,10 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
         saved_map_vis_switch_ = true;
     }
     high_resolution_clock::time_point t3_ = high_resolution_clock::now();
-    // ROS_INFO("Matching: %.1fms, vis: %.1fms",
-    //          duration_cast<microseconds>(t2_ - t1_).count() / 1e3,
-    //          duration_cast<microseconds>(t3_ - t2_).count() / 1e3);
-    printf("Matching: %.1fms, vis: %.1fms",
+    ROS_INFO("Matching: %.1fms, vis: %.1fms",
              duration_cast<microseconds>(t2_ - t1_).count() / 1e3,
              duration_cast<microseconds>(t3_ - t2_).count() / 1e3);
+
     return;
 }
 
@@ -540,21 +543,9 @@ void FastLioLocalizationScQn::loadMap(const std::string &saved_map_path)
     kdtree.setInputCloud(pose_cloud);
 
     saved_map_pcd_ = *voxelizePcd(saved_map_pcd_, voxel_res_);
-    std::cerr<<"load map finisher"<<std::endl;
-
-    saved_map_pcd_xyz = convertXYZIToXYZ(saved_map_pcd_);
-    sensor_msgs::PointCloud2 pc2_map;
-    pcl::toROSMsg(*saved_map_pcd_xyz, pc2_map);
-    std::cerr<<"saved_map_pcd_xyz points size = "<<saved_map_pcd_xyz->size()<<std::endl;
-    pc2_map.header.frame_id = "map";
-    pc2_map.header.stamp = ros::Time::now();
-    if (pub_map_) {
-        //pub_map_.publish(pc2_map);
-    } else {
-        ROS_ERROR("Publisher not initialized!");
-    }
-  
+    saved_map_pcd_xyz = convertXYZIToXYZ(saved_map_pcd_);  
     bag.close();
+    std::cerr<<"load map finisher"<<std::endl;
     return;
 }
 

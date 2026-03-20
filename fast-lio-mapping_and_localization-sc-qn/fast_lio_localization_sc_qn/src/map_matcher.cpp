@@ -71,16 +71,31 @@ PcdPair MapMatcher::setSrcAndDstCloud(const PosePcd &query_keyframe,
 
     if (enable_quatro)
     {
-        // for (int i = dst_idx - submap_range; i < dst_idx + submap_range + 1; ++i)
-        // {
-        //     if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
-        //     {
-        //         dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
-        //     }
-        // }
-        dst_accum = transformPcd(saved_keyframes[dst_idx].pcd_, saved_keyframes[dst_idx].pose_eig_);
-     
-        
+        if (config_.quatro_config_.use_submap_accum_)
+        {
+            // Quatro 可选地使用子图累积，提升在重复结构场景下的稳定性
+            if(saved_keyframes.size() > 2 * submap_range){
+                for (int i = dst_idx - submap_range; i < dst_idx + submap_range + 1; ++i)
+                {
+                    if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
+                    {
+                        dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
+                    }
+                }
+            }else{
+                for(int i = 0; i < static_cast<int>(saved_keyframes.size()); i++){
+                    if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
+                    {
+                        dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
+                    }
+                }
+            }
+        }
+        else
+        {
+            // 兼容历史行为：Quatro 仅使用候选关键帧
+            dst_accum = transformPcd(saved_keyframes[dst_idx].pcd_, saved_keyframes[dst_idx].pose_eig_);
+        }
     }
     else
     {
@@ -214,19 +229,19 @@ RegistrationOutput MapMatcher::coarseToFineAlignment(const pcl::PointCloud<Point
             (reg_output.icp_refine_drift_ > 0.5 * reg_output.quatro_drift_) && // ICP 修正量占 Quatro 偏移比例高
             (reg_output.corr_ratio_ < 0.75);                          // 同时匹配比例不高，说明粗配准可能不稳
 
-        std::cout << "[verify] quatro_drift=" << reg_output.quatro_drift_
-                  << " icp_refine_drift=" << reg_output.icp_refine_drift_
-                  << " icp_refine_drift_xy=" << reg_output.icp_refine_drift_xy_
-                  << " final_drift=" << reg_output.final_drift_
-                  << " final_drift_xy=" << reg_output.final_drift_xy_
-                  << " corr_ratio=" << reg_output.corr_ratio_
-                  << " suspect_quatro_bias=" << reg_output.suspect_quatro_bias_
-                  <<" reg_output.is_valid_ = "<<reg_output.is_valid_
-                  <<" points size = "<<src.size()
-                  << std::endl;
-        std::cout<<" quatro_tf_.block<3,1>(0,3) = "<< (quatro_tf_.block<3,1>(0,3)).transpose()<<std::endl;
-        std::cout<<"  fine_output.pose_between_eig_.block<3,1>(0,3) = "<< ( fine_output.pose_between_eig_.block<3,1>(0,3)).transpose()<<std::endl;
-        std::cout<<"  reg_output.pose_between_eig_.block<3,1>(0,3) = "<< ( reg_output.pose_between_eig_.block<3,1>(0,3)).transpose()<<std::endl;
+        // std::cout << "[verify] quatro_drift=" << reg_output.quatro_drift_
+        //           << " icp_refine_drift=" << reg_output.icp_refine_drift_
+        //           << " icp_refine_drift_xy=" << reg_output.icp_refine_drift_xy_
+        //           << " final_drift=" << reg_output.final_drift_
+        //           << " final_drift_xy=" << reg_output.final_drift_xy_
+        //           << " corr_ratio=" << reg_output.corr_ratio_
+        //           << " suspect_quatro_bias=" << reg_output.suspect_quatro_bias_
+        //           <<" reg_output.is_valid_ = "<<reg_output.is_valid_
+        //           <<" points size = "<<src.size()
+        //           << std::endl;
+        // std::cout<<" quatro_tf_.block<3,1>(0,3) = "<< (quatro_tf_.block<3,1>(0,3)).transpose()<<std::endl;
+        // std::cout<<"  fine_output.pose_between_eig_.block<3,1>(0,3) = "<< ( fine_output.pose_between_eig_.block<3,1>(0,3)).transpose()<<std::endl;
+        // std::cout<<"  reg_output.pose_between_eig_.block<3,1>(0,3) = "<< ( reg_output.pose_between_eig_.block<3,1>(0,3)).transpose()<<std::endl;
 
         // 输出当前帧在 map 下的位姿（以及这次更新带来的各轴变化）
         if (cur_pose_in_map != nullptr) {
@@ -304,6 +319,116 @@ RegistrationOutput MapMatcher::coarseToFineAlignment(const pcl::PointCloud<Point
         }
         
     }
+    return reg_output;
+}
+
+RegistrationOutput MapMatcher::doubleIcpAlignment(const pcl::PointCloud<PointType> &src,
+                                                  const pcl::PointCloud<PointType> &dst,
+                                                  bool use_twice_verify,
+                                                  const Eigen::Matrix4d* cur_pose_in_map)
+{
+    RegistrationOutput reg_output;
+    coarse_aligned_.clear();
+    aligned_.clear();
+
+    // 第一次 ICP（粗）
+    const auto first_output = icpAlignment(src, dst);
+    if (!first_output.is_converged_) {
+        return first_output;
+    }
+    const Eigen::Matrix4d first_tf = first_output.pose_between_eig_;
+    coarse_aligned_ = aligned_;
+
+    // 第二次 ICP（精）
+    const auto second_output = icpAlignment(coarse_aligned_, dst);
+    if (!second_output.is_converged_) {
+        return second_output;
+    }
+    // static double nrom_max = 0;
+    // if((second_output.pose_between_eig_.block<3,1>(0,3)).norm() > nrom_max){
+    //     nrom_max = (second_output.pose_between_eig_.block<3,1>(0,3)).norm();
+    // }
+    // std::cout<<"second_output.pose_between_eig_ = "<<(second_output.pose_between_eig_.block<3,1>(0,3)).norm()<<std::endl<<" ; norm_max = "<<nrom_max<<std::endl;
+    reg_output = second_output;
+    reg_output.pose_between_eig_ = second_output.pose_between_eig_ * first_tf;
+    reg_output.quatro_drift_ = 0.0;
+    reg_output.icp_refine_drift_ = second_output.pose_between_eig_.block<3,1>(0,3).norm();
+    reg_output.final_drift_ = reg_output.pose_between_eig_.block<3,1>(0,3).norm();
+    reg_output.icp_refine_drift_xy_ = second_output.pose_between_eig_.block<2,1>(0,3).norm();
+    reg_output.final_drift_xy_ = reg_output.pose_between_eig_.block<2,1>(0,3).norm();
+    reg_output.suspect_quatro_bias_ = false;
+
+    const double second_matches_drift = reg_output.icp_refine_drift_;
+    const double second_matches_drift_xy = reg_output.icp_refine_drift_xy_;
+
+    if (cur_pose_in_map != nullptr) {
+        reg_output.cur_map_t_ = cur_pose_in_map->block<3,1>(0,3);
+        reg_output.new_map_t_ = (reg_output.pose_between_eig_ * (*cur_pose_in_map)).block<3,1>(0,3);
+        reg_output.delta_map_t_ = reg_output.new_map_t_ - reg_output.cur_map_t_;
+
+        auto yawFromT = [](const Eigen::Matrix4d& T) {
+            return std::atan2(T(1,0), T(0,0));
+        };
+        reg_output.cur_map_yaw_ = yawFromT(*cur_pose_in_map);
+        reg_output.new_map_yaw_ = yawFromT(reg_output.pose_between_eig_ * (*cur_pose_in_map));
+        double dyaw = reg_output.new_map_yaw_ - reg_output.cur_map_yaw_;
+        while (dyaw > M_PI) dyaw -= 2.0 * M_PI;
+        while (dyaw < -M_PI) dyaw += 2.0 * M_PI;
+        reg_output.delta_map_yaw_ = dyaw;
+    }
+
+    if(use_twice_verify){
+        bool reject = false;
+        std::string reject_reason;
+        if (ratio < config_.verify_min_corr_ratio_) {
+            reject = true;
+            reject_reason = "corr_ratio too low";
+        }
+        if (!reject && second_matches_drift > config_.verify_max_second_icp_drift_) {
+            reject = true;
+            reject_reason = "second_icp_drift too large";
+        }
+        if (!reject && second_matches_drift_xy > config_.verify_max_icp_refine_drift_) {
+            reject = true;
+            reject_reason = "icp_refine_drift_xy too large (hard gate)";
+        }
+        if (!reject && reg_output.final_drift_xy_ > config_.verify_max_final_drift_) {
+            reject = true;
+            reject_reason = "final_drift_xy too large";
+        }
+        if (!reject && cur_pose_in_map != nullptr) {
+            const double yaw = reg_output.cur_map_yaw_;
+            const double dx = reg_output.delta_map_t_.x();
+            const double dy = reg_output.delta_map_t_.y();
+            const double lateral = -std::sin(yaw) * dx + std::cos(yaw) * dy;
+            if (std::fabs(lateral) > config_.verify_max_lateral_jump_) {
+                reject = true;
+                reject_reason = "lateral jump too large";
+            }
+            if (!reject && std::fabs(reg_output.delta_map_yaw_) > config_.verify_max_yaw_jump_) {
+                reject = true;
+                reject_reason = "yaw jump too large";
+            }
+        }
+
+        if (reject) {
+            std::cout << "threashold not suitable" << std::endl;
+            std::cout << "second_matches_drift = " << second_matches_drift
+                      << " ; second_matches_drift_xy = " << second_matches_drift_xy
+                      << " ; final_drift = " << reg_output.final_drift_
+                      << " ; final_drift_xy = " << reg_output.final_drift_xy_
+                      << " ; corr_ratio = " << ratio
+                      << " ; reg_output.score = " << reg_output.score_
+                      << " ; reason = " << reject_reason << std::endl;
+            reg_output.is_valid_ = false;
+        }
+    }
+
+    std::cout << "[verify][double_icp] icp1_t=" << first_tf.block<3,1>(0,3).transpose()
+              << " icp2_t=" << second_output.pose_between_eig_.block<3,1>(0,3).transpose()
+              << " final_t=" << reg_output.pose_between_eig_.block<3,1>(0,3).transpose()
+              << " corr_ratio=" << reg_output.corr_ratio_
+              << " valid=" << reg_output.is_valid_ << std::endl;
     return reg_output;
 }
 

@@ -106,6 +106,30 @@ inline pcl::PointCloud<PointType>::Ptr voxelizePcd(const pcl::PointCloud<PointTy
     return pcd_out;
 }
 
+/// 将两个点云合并为一个带颜色的点云，用于可视化区分 src(红) 与 dst(绿)
+inline pcl::PointCloud<pcl::PointXYZRGB>::Ptr
+mergePointCloudsWithColors(const pcl::PointCloud<pcl::PointXYZ> &src,
+                           const pcl::PointCloud<pcl::PointXYZ> &dst,
+                           uint8_t src_r = 255, uint8_t src_g = 0, uint8_t src_b = 0,
+                           uint8_t dst_r = 0, uint8_t dst_g = 255, uint8_t dst_b = 0)
+{
+    auto out = boost::make_shared<pcl::PointCloud<pcl::PointXYZRGB>>();
+    out->reserve(src.size() + dst.size());
+    for (const auto &p : src) {
+        pcl::PointXYZRGB pt;
+        pt.x = p.x; pt.y = p.y; pt.z = p.z;
+        pt.r = src_r; pt.g = src_g; pt.b = src_b;
+        out->push_back(pt);
+    }
+    for (const auto &p : dst) {
+        pcl::PointXYZRGB pt;
+        pt.x = p.x; pt.y = p.y; pt.z = p.z;
+        pt.r = dst_r; pt.g = dst_g; pt.b = dst_b;
+        out->push_back(pt);
+    }
+    return out;
+}
+
 inline pcl::PointCloud<pcl::PointXYZ>::Ptr
 convertXYZIToXYZ(const pcl::PointCloud<pcl::PointXYZI> &cloud_in)
 {

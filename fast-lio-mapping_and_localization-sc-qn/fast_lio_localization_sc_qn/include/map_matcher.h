@@ -40,12 +40,13 @@ struct NanoGICPConfig
 struct QuatroConfig
 {
     bool use_optimized_matching_ = true;
+    bool use_submap_accum_ = false; // true: Quatro 目标地图使用子图累积；false: 仅使用单关键帧
     bool estimat_scale_ = false;
-    int quatro_max_num_corres_ = 500;
+    int quatro_max_num_corres_ = 350;
     int quatro_max_iter_ = 50;
     double quatro_distance_threshold_ = 30.0;
-    double fpfh_normal_radius_ = 0.30; // It should be 2.5 - 3.0 * `voxel_res`
-    double fpfh_radius_ = 0.50;        // It should be 5.0 * `voxel_res`
+    double fpfh_normal_radius_ = 0.60; // It should be 2.5 - 3.0 * `voxel_res`
+    double fpfh_radius_ = 0.90;        // It should be 5.0 * `voxel_res`
     double noise_bound_ = 0.30;
     double rot_gnc_factor_ = 1.40;
     double rot_cost_diff_thr_ = 0.0001;
@@ -61,6 +62,7 @@ struct MapMatcherConfig
     // 二次验证门限（用于减少误判和抑制长走廊大跳变）
     double verify_min_corr_ratio_ = 0.60;
     double verify_max_icp_refine_drift_ = 0.80; // m, 仅做硬拒绝
+    double verify_max_second_icp_drift_ = 0.10; // m, 双ICP模式下第二次ICP最大允许位移
     double verify_max_final_drift_ = 0.25;      // m, 以最终变换为主门限
     double verify_max_lateral_jump_ = 0.12;     // m, 走廊场景横向约束
     double verify_max_yaw_jump_ = 0.08;         // rad, 约 4.6 deg
@@ -122,6 +124,10 @@ public:
                                              const pcl::PointCloud<PointType> &dst,
                                              bool use_twice_verify,
                                              const Eigen::Matrix4d* cur_pose_in_map = nullptr);
+    RegistrationOutput doubleIcpAlignment(const pcl::PointCloud<PointType> &src,
+                                          const pcl::PointCloud<PointType> &dst,
+                                          bool use_twice_verify,
+                                          const Eigen::Matrix4d* cur_pose_in_map = nullptr);
     RegistrationOutput performMapMatcher(const PosePcd &query_keyframe,
                                          const std::vector<PosePcdReduced> &saved_keyframes,
                                          const int closest_keyframe_idx,

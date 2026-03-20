@@ -2,6 +2,8 @@
 #include <pcl/point_types.h>
 #include <pcl/filters/passthrough.h>
 #include <pcl/registration/icp.h>
+#include <pcl/io/pcd_io.h>
+#include <filesystem>
 
 
 FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_private):
@@ -30,6 +32,7 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
     nh_.param<double>("/match/quatro_nano_gicp_voxel_resolution", mm_config.voxel_res_, 0.3);
     nh_.param<double>("/match/verify_min_corr_ratio", mm_config.verify_min_corr_ratio_, 0.60);
     nh_.param<double>("/match/verify_max_icp_refine_drift", mm_config.verify_max_icp_refine_drift_, 0.80);
+    nh_.param<double>("/match/verify_max_second_icp_drift", mm_config.verify_max_second_icp_drift_, 0.10);
     nh_.param<double>("/match/verify_max_final_drift", mm_config.verify_max_final_drift_, 0.25);
     nh_.param<double>("/match/verify_max_lateral_jump", mm_config.verify_max_lateral_jump_, 0.12);
     nh_.param<double>("/match/verify_max_yaw_jump", mm_config.verify_max_yaw_jump_, 0.08);
@@ -46,18 +49,23 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
     /* quatro */
     nh_.param<bool>("/quatro/enable", mm_config.enable_quatro_, false);
     nh_.param<bool>("/quatro/optimize_matching", qc.use_optimized_matching_, true);
+    nh_.param<bool>("/quatro/use_submap_accum", qc.use_submap_accum_, false);
     nh_.param<double>("/quatro/distance_threshold", qc.quatro_distance_threshold_, 30.0);
-    nh_.param<int>("/quatro/max_correspondences", qc.quatro_max_num_corres_, 200);
-    nh_.param<double>("/quatro/fpfh_normal_radius", qc.fpfh_normal_radius_, 0.02);
-    nh_.param<double>("/quatro/fpfh_radius", qc.fpfh_radius_, 0.04);
+    nh_.param<int>("/quatro/max_correspondences", qc.quatro_max_num_corres_, 350);
+    nh_.param<double>("/quatro/fpfh_normal_radius", qc.fpfh_normal_radius_, 0.6);
+    nh_.param<double>("/quatro/fpfh_radius", qc.fpfh_radius_, 0.9);
     nh_.param<bool>("/quatro/estimating_scale", qc.estimat_scale_, false);
-    nh_.param<double>("/quatro/noise_bound", qc.noise_bound_, 0.25);
-    nh_.param<double>("/quatro/rotation/gnc_factor", qc.rot_gnc_factor_, 0.25);
-    nh_.param<double>("/quatro/rotation/rot_cost_diff_threshold", qc.rot_cost_diff_thr_, 0.25);
+    nh_.param<double>("/quatro/noise_bound", qc.noise_bound_, 0.3);
+    nh_.param<double>("/quatro/rotation/gnc_factor", qc.rot_gnc_factor_, 1.4);
+    nh_.param<double>("/quatro/rotation/rot_cost_diff_threshold", qc.rot_cost_diff_thr_, 0.0001);
     nh_.param<int>("/quatro/rotation/num_max_iter", qc.quatro_max_iter_, 50);
 
     nh_.param<bool>("/basic/use_location_rviz", mm_config.use_location_rviz, false);
     nh_.param<double>("/match/failure_count_distance_thr", failure_count_distance_thr_, 0.5);
+    nh_.param<bool>("/match/localization_use_double_icp", localization_use_double_icp_, false);
+    nh_.param<std::string>("/match/match_failure_dir", match_failure_dir_, "/tmp/match_failures");
+    nh_.param<bool>("/match/enable_failure_pcd_save", enable_failure_pcd_save_, true);
+    nh_.param<bool>("/match/enable_failure_debug_bag", enable_failure_debug_bag_, false);
     temp_keyframe_dist_thr_ = keyframe_dist_thr_ ;
     keyframe_dist_thr_ = 0.1;
     ////// Matching init
@@ -267,6 +275,7 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
     }
 
     static int count_failure = 0;
+    const bool need_failure_cloud_cache = (enable_failure_pcd_save_ || enable_failure_debug_bag_);
     RegistrationOutput reg_output;
     if(!first_relocation_success){
 
@@ -282,6 +291,11 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
             reg_output = map_matcher_->performMapMatcher(last_keyframe_copy,
                                                         saved_map_from_bag_,
                                                     closest_keyframe_idx,false);
+            if (need_failure_cloud_cache) {
+                last_fail_src_cloud_ = convertXYZIToXYZ(map_matcher_->getSourceCloud());
+                last_fail_dst_cloud_ = convertXYZIToXYZ(map_matcher_->getTargetCloud());
+                last_fail_has_quatro_icp_ = map_matcher_->config_.enable_quatro_;
+            }
         }else{
             Eigen::Matrix4d temp_pose = Eigen::Matrix4d::Identity();
             {
@@ -292,6 +306,11 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
          
             pcl::PointCloud<pcl::PointXYZ>::Ptr local_map = crop_global_map_in_FOV(saved_map_pcd_xyz,temp_pose,last_keyframe_copy.pose_eig_);
             std::cout<<"local_map->size() = "<<local_map->size()<<std::endl;
+            if (need_failure_cloud_cache) {
+                last_fail_src_cloud_ = convertXYZIToXYZ(last_keyframe_copy.pcd_);
+                last_fail_dst_cloud_ = local_map;
+                last_fail_has_quatro_icp_ = false;
+            }
 
             if(local_map->size()> 1000){
                 pcl::PointCloud<pcl::PointXYZ>::Ptr base_pcd = convertXYZIToXYZ(last_keyframe_copy.pcd_);
@@ -332,7 +351,16 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
                                                                 map_matcher_->config_.voxel_res_,
                                                                 map_matcher_->config_.enable_quatro_);
         
-        reg_output =  map_matcher_->coarseToFineAlignment(src_cloud, dst_cloud,true,&last_keyframe_copy.pose_corrected_eig_);
+        if (localization_use_double_icp_) {
+            reg_output = map_matcher_->doubleIcpAlignment(src_cloud, dst_cloud, true, &last_keyframe_copy.pose_corrected_eig_);
+        } else {
+            reg_output = map_matcher_->coarseToFineAlignment(src_cloud, dst_cloud, true, &last_keyframe_copy.pose_corrected_eig_);
+        }
+        if (need_failure_cloud_cache) {
+            last_fail_src_cloud_ = convertXYZIToXYZ(src_cloud);
+            last_fail_dst_cloud_ = convertXYZIToXYZ(dst_cloud);
+            last_fail_has_quatro_icp_ = !localization_use_double_icp_;
+        }
         std::cerr<<"-------------------submap matches------------------"<<std::endl;
     }
     
@@ -423,7 +451,94 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
             ROS_INFO("\033[1;31m[matches failure]\033[0m (no count, moved=%.3f <= thr=%.3f)",
                      moved, failure_count_distance_thr_);
         }
-        
+        // 保存失败时的点云，便于离线分析
+        static int match_failure_save_idx_ = 0;
+        if (need_failure_cloud_cache &&
+            last_fail_src_cloud_ && last_fail_dst_cloud_ &&
+            !last_fail_src_cloud_->empty() && !last_fail_dst_cloud_->empty()) {
+            try {
+                namespace fs = std::filesystem;
+                fs::create_directories(match_failure_dir_);
+                match_failure_save_idx_++;
+                char buf[64];
+                snprintf(buf, sizeof(buf), "fail_%03d", match_failure_save_idx_);
+                std::string prefix = std::string(match_failure_dir_) + "/" + buf;
+                const bool need_pcd_save = enable_failure_pcd_save_;
+                const bool need_debug_bag = enable_failure_debug_bag_;
+                rosbag::Bag debug_bag;
+                const ros::Time stamp = ros::Time::now();
+                if (need_debug_bag) {
+                    debug_bag.open(prefix + "_debug.bag", rosbag::bagmode::Write);
+                    debug_bag.write("/match_fail/src_xyz", stamp, pclToPclRos(*last_fail_src_cloud_, map_frame_));
+                    debug_bag.write("/match_fail/dst_xyz", stamp, pclToPclRos(*last_fail_dst_cloud_, map_frame_));
+                }
+                // 额外保存：用“上一次矫正位姿(last_keyframe_copy.pose_corrected_eig_)”变换后的当前帧与地图
+                // 用于判断偏差更可能来自 FAST-LIO 初值还是 Quatro/ICP 本身
+                auto fastlio_pose_src = convertXYZIToXYZ(transformPcd(last_keyframe_copy.pcd_, last_keyframe_copy.pose_corrected_eig_));
+                if (fastlio_pose_src && !fastlio_pose_src->empty()) {
+                    auto fastlio_merged = mergePointCloudsWithColors(*fastlio_pose_src, *last_fail_dst_cloud_, 0, 0, 255, 0, 255, 0);
+                    if (need_pcd_save) {
+                        pcl::io::savePCDFileBinary(prefix + "_fastlio_pose.pcd", *fastlio_merged);
+                    }
+                    if (need_debug_bag) {
+                        debug_bag.write("/match_fail/fastlio_pose_merged", stamp, pclToPclRos(*fastlio_merged, map_frame_));
+                    }
+                }
+
+                if (last_fail_has_quatro_icp_ && reg_output.is_converged_) {
+                    // Quatro+ICP 流程：保存两个 PCD，分别用 Quatro 位姿和 ICP 位姿变换后的 src + 地图，不同颜色区分
+                    auto coarse_ptr = convertXYZIToXYZ(map_matcher_->getCoarseAlignedCloud());
+                    auto aligned_ptr = convertXYZIToXYZ(map_matcher_->getFinalAlignedCloud());
+                    if (coarse_ptr && aligned_ptr && !coarse_ptr->empty() && !aligned_ptr->empty()) {
+                        auto quatro_merged = mergePointCloudsWithColors(*coarse_ptr, *last_fail_dst_cloud_, 255, 0, 0, 0, 255, 0);
+                        auto icp_merged = mergePointCloudsWithColors(*aligned_ptr, *last_fail_dst_cloud_, 255, 0, 0, 0, 255, 0);
+                        if (need_pcd_save) {
+                            pcl::io::savePCDFileBinary(prefix + "_quatro.pcd", *quatro_merged);
+                            pcl::io::savePCDFileBinary(prefix + "_icp.pcd", *icp_merged);
+                        }
+                        if (need_debug_bag) {
+                            debug_bag.write("/match_fail/quatro_merged", stamp, pclToPclRos(*quatro_merged, map_frame_));
+                            debug_bag.write("/match_fail/icp_merged", stamp, pclToPclRos(*icp_merged, map_frame_));
+                        }
+                        if (need_pcd_save) {
+                            ROS_INFO("\033[1;33m[match fail] 已保存 PCD 对 #%03d 到 %s/ (%s_fastlio_pose.pcd 蓝=src, %s_quatro.pcd 红=src, %s_icp.pcd 红=src, 绿=地图)\033[0m",
+                                     match_failure_save_idx_, match_failure_dir_.c_str(), buf, buf, buf);
+                        }
+                    } else {
+                        auto src_dst_merged = mergePointCloudsWithColors(*last_fail_src_cloud_, *last_fail_dst_cloud_, 255, 0, 0, 0, 255, 0);
+                        if (need_pcd_save) {
+                            pcl::io::savePCDFileBinary(prefix + "_src_dst.pcd", *src_dst_merged);
+                        }
+                        if (need_debug_bag) {
+                            debug_bag.write("/match_fail/src_dst_merged", stamp, pclToPclRos(*src_dst_merged, map_frame_));
+                        }
+                        if (need_pcd_save) {
+                            ROS_INFO("\033[1;33m[match fail] 已保存 PCD #%03d 到 %s/ (%s_fastlio_pose.pcd 蓝=src, %s_src_dst.pcd 红=src 绿=地图)\033[0m",
+                                     match_failure_save_idx_, match_failure_dir_.c_str(), buf, buf);
+                        }
+                    }
+                } else {
+                    // 无 Quatro+ICP 或 Quatro 未收敛：保存 src + dst 合并（红=src 绿=地图）
+                    auto src_dst_merged = mergePointCloudsWithColors(*last_fail_src_cloud_, *last_fail_dst_cloud_, 255, 0, 0, 0, 255, 0);
+                    if (need_pcd_save) {
+                        pcl::io::savePCDFileBinary(prefix + "_src_dst.pcd", *src_dst_merged);
+                    }
+                    if (need_debug_bag) {
+                        debug_bag.write("/match_fail/src_dst_merged", stamp, pclToPclRos(*src_dst_merged, map_frame_));
+                    }
+                    if (need_pcd_save) {
+                        ROS_INFO("\033[1;33m[match fail] 已保存 PCD #%03d 到 %s/ (%s_fastlio_pose.pcd 蓝=src, %s_src_dst.pcd 红=src 绿=地图)\033[0m",
+                                 match_failure_save_idx_, match_failure_dir_.c_str(), buf, buf);
+                    }
+                }
+                if (need_debug_bag) {
+                    debug_bag.close();
+                    ROS_INFO("[match fail] debug bag 已保存: %s_debug.bag", prefix.c_str());
+                }
+            } catch (const std::exception& e) {
+                ROS_WARN("[match fail] 保存 PCD 失败: %s", e.what());
+            }
+        }
     }
     high_resolution_clock::time_point t2_ = high_resolution_clock::now();
 

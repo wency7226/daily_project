@@ -28,6 +28,11 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
                       mm_config.scancontext_max_correspondence_distance_,
                       100.0);
     nh_.param<double>("/match/quatro_nano_gicp_voxel_resolution", mm_config.voxel_res_, 0.3);
+    nh_.param<double>("/match/verify_min_corr_ratio", mm_config.verify_min_corr_ratio_, 0.60);
+    nh_.param<double>("/match/verify_max_icp_refine_drift", mm_config.verify_max_icp_refine_drift_, 0.80);
+    nh_.param<double>("/match/verify_max_final_drift", mm_config.verify_max_final_drift_, 0.25);
+    nh_.param<double>("/match/verify_max_lateral_jump", mm_config.verify_max_lateral_jump_, 0.12);
+    nh_.param<double>("/match/verify_max_yaw_jump", mm_config.verify_max_yaw_jump_, 0.08);
     /* nano */
     nh_.param<int>("/nano_gicp/thread_number", gc.nano_thread_number_, 0);
     nh_.param<double>("/nano_gicp/icp_score_threshold", gc.icp_score_thr_, 10.0);
@@ -327,7 +332,7 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
                                                                 map_matcher_->config_.voxel_res_,
                                                                 map_matcher_->config_.enable_quatro_);
         
-        reg_output =  map_matcher_->coarseToFineAlignment(src_cloud, dst_cloud,true);
+        reg_output =  map_matcher_->coarseToFineAlignment(src_cloud, dst_cloud,true,&last_keyframe_copy.pose_corrected_eig_);
         std::cerr<<"-------------------submap matches------------------"<<std::endl;
     }
     
@@ -345,7 +350,7 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
                 if(map_matcher_->config_.use_location_rviz){
                     threashold_distance = 1;
                 }else{
-                    threashold_distance = 0.05;
+                    threashold_distance = 0.12;
                 }
 
                 double max_pairwise_dist = 0.0;

@@ -85,7 +85,6 @@ private:
     ros::Publisher corrected_current_pcd_pub_, realtime_pose_pub_, map_match_pub_,pubMapOdom;
     ros::Publisher saved_map_pub_;
     ros::Publisher debug_src_pub_, debug_dst_pub_, debug_coarse_aligned_pub_, debug_fine_aligned_pub_;
-    ros::Publisher pub_map_;
     ros::Subscriber sub_initialpose_ ;
     ros::Timer match_timer_;
     // odom, pcd sync subscriber
@@ -99,6 +98,14 @@ private:
 
     Eigen::Matrix4d mat_odom2map_;
     std::mutex lock_mat_odom2map_;
+    double failure_count_distance_thr_ = 0.5;  // 失败计数的最小位移阈值（m），避免原地抖动导致快速累积失败
+    bool localization_use_double_icp_ = false; // 仅在重定位成功后的定位模式生效：true=双ICP，false=Quatro+ICP
+    std::string match_failure_dir_ = "/tmp/match_failures";  // 匹配失败时保存 PCD 的目录
+    bool enable_failure_pcd_save_ = true;      // 匹配失败时是否保存调试 PCD
+    bool enable_failure_debug_bag_ = false;    // 匹配失败时是否额外录制调试 bag
+    pcl::PointCloud<pcl::PointXYZ>::Ptr last_fail_src_cloud_;  // 上次匹配用的当前帧点云（失败时保存）
+    pcl::PointCloud<pcl::PointXYZ>::Ptr last_fail_dst_cloud_;  // 上次匹配用的地图点云（失败时保存）
+    bool last_fail_has_quatro_icp_ = false;  // 是否来自 Quatro+ICP 流程（有 coarse/final aligned）
     float FOV = 6.28f;        // 视场角 (rad)
     float FOV_FAR = 60.0f;   // 最大距离
     bool is_ring_lidar = true; // 环状激光雷达
@@ -159,6 +166,7 @@ private:
     bool relocate_success_flag = false;
     nav_msgs::Odometry odomAftMapped;
     ros::Publisher pub_;
+   
 };
 
 #endif

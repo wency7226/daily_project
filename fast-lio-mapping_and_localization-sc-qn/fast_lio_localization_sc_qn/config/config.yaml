@@ -11,6 +11,15 @@ keyframe:
 match:
   quatro_nano_gicp_voxel_resolution: 0.3        # voxel resolution to use Quatro and Nano-GICP matching
   scancontext_max_correspondence_distance: 35.0 # this is used for candidate trimming after ScanContext
+  localization_use_double_icp: true            # 仅在重定位成功后的定位模式生效：false=Quatro+ICP, true=双ICP
+  verify_max_second_icp_drift: 0.10             # 双ICP模式下，第二次ICP平移最大允许值（m）
+  enable_failure_pcd_save: false                 # 匹配失败时是否保存调试PCD
+  enable_failure_debug_bag: false               # 匹配失败时是否额外保存 debug bag（每次失败一个）
+  verify_min_corr_ratio: 0.65                   # 二次验证最小匹配比例
+  verify_max_icp_refine_drift: 1.20             # ICP 二次修正硬门限（m），按 XY 判定
+  verify_max_final_drift: 0.35                  # 最终位姿跳变量门限（m），按 XY 判定
+  verify_max_lateral_jump: 0.18                 # 侧向跳变门限（m），抑制长走廊横向漂移
+  verify_max_yaw_jump: 0.10                     # 航向跳变门限（rad）
 
 nano_gicp:                                      # all values are from Nano-GICP official github (Direct LiDAR Odometry)
   thread_number: 0                              # if 0, max number of core
@@ -27,6 +36,7 @@ nano_gicp:                                      # all values are from Nano-GICP 
 quatro:                                         # all values are from Quatro official github
   enable: true                                  # whether or not to use quatro, if false -> FAST-LIO-SAM-N (Nano-GICP only)
   optimize_matching: true                       # whether or not to use Optimized matching
+  use_submap_accum: true                        # true: Quatro 使用子图累积目标地图；false: 仅使用单关键帧
   distance_threshold: 30.0                      # when optimized matching, use only correspondences within this radius, unit [meter]
   max_correspondences: 350                      # max correspondences to use for optimized matching
   fpfh_normal_radius: 0.6                       # should satisfy the following condition: fpfh_radius >= 1.5 * fpfh_normal_radius

@@ -1,0 +1,8 @@
+<launch>
+  <arg name="param_file" default="$(find sentry_nav)/w1_param/terrain_traversability_params.yaml"/>
+
+  <rosparam command="load" file="$(arg param_file)" ns="terrain_traversability"/>
+
+  <node pkg="sentry_nav" type="terrain_traversability_node" name="terrain_traversability" output="screen"/>
+</launch>
+

@@ -25,6 +25,13 @@ KD_TREE<PointType>::~KD_TREE()
     delete_tree_nodes(&Root_Node);
     PointVector().swap(PCL_Storage);
     Rebuild_Logger.clear();
+    // Must destroy tree mutexes after delete_tree_nodes: Push_Down() still locks them.
+    pthread_mutex_destroy(&termination_flag_mutex_lock);
+    pthread_mutex_destroy(&rebuild_logger_mutex_lock);
+    pthread_mutex_destroy(&rebuild_ptr_mutex_lock);
+    pthread_mutex_destroy(&points_deleted_rebuild_mutex_lock);
+    pthread_mutex_destroy(&working_flag_mutex);
+    pthread_mutex_destroy(&search_flag_mutex);
 }
 
 
@@ -210,12 +217,6 @@ void KD_TREE<PointType>::stop_thread()
     pthread_mutex_unlock(&termination_flag_mutex_lock);
     if (rebuild_thread)
         pthread_join(rebuild_thread, NULL);
-    pthread_mutex_destroy(&termination_flag_mutex_lock);
-    pthread_mutex_destroy(&rebuild_logger_mutex_lock);
-    pthread_mutex_destroy(&rebuild_ptr_mutex_lock);
-    pthread_mutex_destroy(&points_deleted_rebuild_mutex_lock);
-    pthread_mutex_destroy(&working_flag_mutex);
-    pthread_mutex_destroy(&search_flag_mutex);
 }
 
 template <typename PointType>

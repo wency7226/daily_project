@@ -1,0 +1,21 @@
+local_costmap:
+#   global_frame: /odom
+   global_frame: map  #robot_foot_init #odom
+   # FIX(ground_test_419): robot_foot_init 常是初始固定帧，rolling_window 不会随车体移动，
+   # 会导致传感器原点落到局部代价地图窗口外（出现 out of map bounds/raytrace 警告）。
+   robot_base_frame: body_foot
+   update_frequency: 9.0 #3
+   publish_frequency: 6.0
+   static_map: false
+   rolling_window: true
+   width: 5.0
+   height: 5.0
+   resolution: 0.05
+   inflation_radius: 0.3
+   transform_tolerance: 3.0
+   map_type: costmap
+
+   plugins:
+#     - {name: static_layer,        type: "costmap_2d::StaticLayer"}
+     - {name: obstacle_layer,      type: "costmap_2d::ObstacleLayer"}
+     - {name: inflation_layer,     type: "costmap_2d::InflationLayer"}

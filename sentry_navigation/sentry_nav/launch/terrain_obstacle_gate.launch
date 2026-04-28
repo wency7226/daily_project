@@ -1,0 +1,7 @@
+<launch>
+  <arg name="param_file" default="$(find sentry_nav)/w1_param/terrain_gate_params.yaml"/>
+  <rosparam command="load" file="$(arg param_file)" ns="terrain_obstacle_gate"/>
+
+  <node pkg="sentry_nav" type="terrain_obstacle_gate_node" name="terrain_obstacle_gate" output="screen"/>
+</launch>
+

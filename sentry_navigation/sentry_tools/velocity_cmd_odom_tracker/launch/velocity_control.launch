@@ -1,0 +1,19 @@
+<launch>
+  <!-- use_closed_loop:=true 前馈+PI+odom | false 仅前馈(原 x_fb_z) -->
+  <arg name="use_closed_loop" default="true"/>
+  <arg name="cmd_in" default="/cmd_vel"/>
+  <arg name="odom_topic" default="/odom"/>
+  <arg name="cmd_out" default="/sdk_cmd_vel"/>
+
+  <group unless="$(arg use_closed_loop)">
+    <include file="$(find velocity_cmd_odom_tracker)/launch/velocity_calib.launch"/>
+  </group>
+
+  <group if="$(arg use_closed_loop)">
+    <include file="$(find velocity_cmd_odom_tracker)/launch/velocity_cmd_odom_tracker.launch">
+      <arg name="cmd_in" value="$(arg cmd_in)"/>
+      <arg name="odom_topic" value="$(arg odom_topic)"/>
+      <arg name="cmd_out" value="$(arg cmd_out)"/>
+    </include>
+  </group>
+</launch>

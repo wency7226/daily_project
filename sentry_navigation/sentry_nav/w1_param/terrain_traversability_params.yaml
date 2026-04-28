@@ -1,0 +1,31 @@
+input_cloud_topic: /livox/lidar_filter1
+ground_cloud_topic: /terrain/ground_cloud
+obstacle_cloud_topic: /terrain/obstacle_cloud
+# 全流水线统一到 livox_frame（/livox/lidar_filter1 的 frame）。
+# 该系下 z=0 在雷达位置；雷达装在头部 ~1.65m，所以地面 z ≈ -1.65m。
+robot_base_frame: body
+
+# local region in robot base frame (livox_frame 下)
+local_range_x: 6.0
+local_range_y: 4.0
+# z 裁剪按 livox_frame：地面 -1.65m 下留余量 -2.0；雷达上方 0.30m 已足够
+clip_z_min: -2.00
+clip_z_max: 0.30
+
+# connectivity parameters
+grid_resolution: 0.10
+# 车周种子半径（米）：过小 + Livox 脚下盲区时易出现 ground_cells=0、地面点云为空
+seed_radius: 1.00
+# 当上面范围内无合法种子时，在更大半径内用 min_points_seed_relaxed 再试（默认 2.5m / 1 点）
+seed_radius_fallback: 2.50
+min_points_seed_relaxed: 1
+# BFS 连通：先放宽到稳态值，降低地面被切断导致的误判抖动
+max_slope_deg: 20.0
+max_step_height: 0.15
+min_points_per_cell: 2
+
+# 非连通格：提高阈值，抑制低位噪声进入 obstacle
+obstacle_height_from_ground: 0.12
+# 连通地面格内同柱改判阈值回调，避免轻微起伏被打成障碍
+ground_cell_column_obstacle_m: 0.06
+

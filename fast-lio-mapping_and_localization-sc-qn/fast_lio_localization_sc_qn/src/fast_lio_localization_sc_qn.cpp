@@ -206,13 +206,10 @@ void FastLioLocalizationScQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &
 
         // 创建过滤后的点云
         pcl::PointCloud<pcl::PointXYZI>::Ptr cloud_ptr = current_frame.pcd_.makeShared();
-        // change pointscloud to bodylevel frame
-        Eigen::Matrix3d R_map_lidar = (transform_base_pose * current_frame.pose_corrected_eig_).block<3, 3>(0, 0);
-        double yaw = atan2(R_map_lidar(1, 0), R_map_lidar(0, 0));
-        Eigen::Matrix3d R_map_bodylevel = Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
-        Eigen::Matrix4d T_bodylevel_lidar = Eigen::Matrix4d::Identity();
-        T_bodylevel_lidar.block<3, 3>(0, 0) = R_map_bodylevel.transpose() * R_map_lidar;
-        auto msg = pclToPclRos(transformPcd(*cloud_ptr, T_bodylevel_lidar), "body");
+        sensor_msgs::PointCloud2 output_cloud;
+        pcl::toROSMsg(*cloud_ptr, output_cloud);
+        Eigen::Matrix4d pose_corrected_eig_ = Eigen::Matrix4d::Identity();
+        auto msg = pclToPclRos(transformPcd(*cloud_ptr, transform_base_pose), "body");
         msg.header.stamp = odom_msg->header.stamp;
         msg.header.frame_id ="body";
         pub_.publish(msg);

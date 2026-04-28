@@ -1,7 +1,7 @@
 basic:
   map_frame: "map"                              # publish frame
   map_match_hz: 4.0                             # Map match Hz
-  saved_map: "/home/julychen/build/ros1_slam_ws/src/lidarslam/fast-lio-mapping_and_localization-sc-qn/fast_lio_sam_sc_qn/result.bag"          # directory should be in absolute path
+  saved_map: "/home/guest/2026.4.15.1750/navigation/build/install/etc/fast_lio_sam_sc_qn/result.bag"          # directory should be in absolute path
   visualize_voxel_size: 0.3                     # voxel size for visualization
   use_location_rviz: false
 keyframe:

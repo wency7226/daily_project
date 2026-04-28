@@ -6,14 +6,14 @@
         <rosparam>
    
             transform_tolerance: 0.01
-            min_height: -0.2
+            min_height: -1.20 #0.2
             max_height: 1.5
 
             angle_min: -3.14159 # -M_PI/2
             angle_max: 3.14159 # M_PI/2
             angle_increment: 0.003 # M_PI/360.0
             scan_time: 0.1
-            range_min: 0.05
+            range_min: 0.5
             range_max: 10000000.0
             use_inf: true
             inf_epsilon: 1.0

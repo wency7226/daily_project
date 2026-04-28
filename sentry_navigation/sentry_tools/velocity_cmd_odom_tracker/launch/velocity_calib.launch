@@ -1,0 +1,8 @@
+<launch>
+  <!-- 仅前馈标定，对应原 x_fb_z.py -->
+  <arg name="param_file" default="$(find velocity_cmd_odom_tracker)/config/velocity_calib.yaml"/>
+
+  <rosparam command="load" file="$(arg param_file)" ns="velocity_calib"/>
+
+  <node pkg="velocity_cmd_odom_tracker" type="velocity_calib_node" name="velocity_calib" output="screen"/>
+</launch>

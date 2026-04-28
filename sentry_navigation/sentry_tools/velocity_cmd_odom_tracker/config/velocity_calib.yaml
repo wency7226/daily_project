@@ -1,0 +1,12 @@
+# 对应原 x_fb_z.py / velocity_calib_node
+a_lin: 1.12
+b_lin: -0.012
+a_lin_rev: 0.5
+b_lin_rev: 0.045
+a_ang: 0.9273
+b_ang: -0.0615
+cmd_in: "/cmd_vel"
+cmd_out: "/sdk_cmd_vel"
+mapping: "odom_from_cmd"
+compensate_cmd: true
+flip_angular_z: false

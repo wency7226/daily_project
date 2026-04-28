@@ -1,0 +1,16 @@
+<launch>
+  <!-- 前馈 + PI + odom，对应原 velocity_cmd_odom_tracker.py -->
+  <arg name="param_file" default="$(find velocity_cmd_odom_tracker)/config/velocity_cmd_odom_tracker.yaml"/>
+
+  <arg name="cmd_in" default="/cmd_vel"/>
+  <arg name="odom_topic" default="/odom"/>
+  <arg name="cmd_out" default="/sdk_cmd_vel"/>
+
+  <rosparam command="load" file="$(arg param_file)" ns="velocity_cmd_odom_tracker"/>
+
+  <node pkg="velocity_cmd_odom_tracker" type="velocity_cmd_odom_tracker_node" name="velocity_cmd_odom_tracker" output="screen">
+    <param name="cmd_in" value="$(arg cmd_in)"/>
+    <param name="odom_topic" value="$(arg odom_topic)"/>
+    <param name="cmd_out" value="$(arg cmd_out)"/>
+  </node>
+</launch>

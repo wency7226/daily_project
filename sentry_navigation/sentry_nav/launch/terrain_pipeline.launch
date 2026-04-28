@@ -1,0 +1,22 @@
+<launch>
+  <!--
+    一键启动地形分割 + 门控融合两个节点。
+    订阅：input_cloud_topic（默认 /livox/lidar_filter1）、/scan
+    最终障碍输出：/terrain/obstacle_fused
+    调试：/terrain/ground_cloud、/terrain/obstacle_cloud、/terrain/scan_accepted、/terrain/scan_rejected
+  -->
+
+  <arg name="terrain_param_file" default="$(find sentry_nav)/w1_param/terrain_traversability_params.yaml"/>
+  <arg name="gate_param_file"    default="$(find sentry_nav)/w1_param/terrain_gate_params.yaml"/>
+
+  <rosparam command="load" file="$(arg terrain_param_file)" ns="terrain_traversability"/>
+  <rosparam command="load" file="$(arg gate_param_file)"    ns="terrain_obstacle_gate"/>
+
+  <node pkg="sentry_nav" type="terrain_traversability_node"
+        name="terrain_traversability" output="screen"
+        required="true"/>
+
+  <node pkg="sentry_nav" type="terrain_obstacle_gate_node"
+        name="terrain_obstacle_gate" output="screen"
+        required="true"/>
+</launch>

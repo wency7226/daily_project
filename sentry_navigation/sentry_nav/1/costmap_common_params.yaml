@@ -1,0 +1,75 @@
+#footprint: [[-0.356, -0.2675], [-0.356, 0.2675],[0.356, 0.2675], [0.356, -0.2675]]
+#footprint: [[-0.6, -0.25], [-0.6, 0.25],[0.6, 0.25], [0.6, -0.25]]
+robot_radius: 0.25
+
+map_type: costmap
+obstacle_layer:
+  enabled: true
+  # 这里是 obstacle_layer 自身的高度带：livox_frame 下地面约 -1.65m，取 [-2.0, 0.30] 包住 fused 输出
+  max_obstacle_height: 0.30
+  min_obstacle_height: -2.00
+  obstacle_range: 4.0
+  raytrace_range: 5.0
+  inflation_radius: 0.15
+  combination_method: 1
+  # 组合观测：fused 负责障碍标记，scan_clear 仅负责清除（人离开后更快消除残留）
+  observation_sources: fused scan_clear
+  track_unknown_space: false
+
+  origin_z: 0.0
+  z_resolution: 0.1
+  z_voxels: 2
+  unknown_threshold: 15
+  mark_threshold: 0
+  publish_voxel_map: false
+  footprint_clearing_enabled: true
+  observation_persistence: 0.0
+
+  fused:
+    sensor_frame: livox_frame            # 与 /terrain/obstacle_fused.header.frame_id 一致
+    data_type: PointCloud2
+    topic: /terrain/obstacle_fused
+    marking: true
+    clearing: true
+    min_obstacle_height: -2.00
+    max_obstacle_height: 0.30
+#    expected_update_rate: 0.2
+
+  scan_clear:
+    sensor_frame: body
+    data_type: LaserScan
+    topic: /scan
+    marking: false
+    clearing: true
+
+  # 以下原有源保留为备份，未启用（observation_sources 里没列）
+  scan:
+    sensor_frame: livox_frame
+    data_type: LaserScan
+    topic: /scan
+    marking: true
+    clearing: true
+  laser_scan_sensor:
+    data_type: LaserScan
+    topic: scan
+    marking: true
+    clearing: true
+    min_obstacle_height: -100.0
+    max_obstacle_height: 100.0
+  livox_data:
+    data_type: PointCloud2
+    topic:  /livox/lidar
+    marking: true
+    clearing: true
+    min_obstacle_height: -0.8
+    max_obstacle_height: 0.8
+    
+inflation_layer:
+  enabled:              true
+  cost_scaling_factor:  10.0  # exponential rate at which the obstacle cost drops off (default: 10)
+  inflation_radius:     0.4  # max. distance from an obstacle at which costs are incurred for planning paths.
+
+static_layer:
+  enabled:              true
+#  map_topic:            "map"
+

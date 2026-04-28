@@ -214,7 +214,7 @@ void RGBpointBodyToWorld(PointType const * const pi, PointType * const po)
     po->x = p_global(0);
     po->y = p_global(1);
     po->z = p_global(2);
-    po->intensity = pi->intensity;
+    po->intensity = pi->intensity;//输出imu坐标系下的点云
 }
 
 void RGBpointBodyLidarToIMU(PointType const * const pi, PointType * const po)

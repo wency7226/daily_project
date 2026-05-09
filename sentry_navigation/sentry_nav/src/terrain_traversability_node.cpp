@@ -21,9 +21,12 @@
 #include <sensor_msgs/PointCloud2.h>
 #include <tf/transform_listener.h>
 
+#include <pcl/filters/filter.h>
 #include <pcl/filters/passthrough.h>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
+#include <pcl/search/kdtree.h>
+#include <pcl/segmentation/extract_clusters.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl_ros/transforms.h>
 
@@ -61,6 +64,10 @@ class TerrainTraversabilityNode {
     pnh_.param<double>("obstacle_height_from_ground", obstacle_height_from_ground_, 0.12);
     // 连通地面格内：仍高于本格 min_z 的点改判为障碍（墙、座椅、桌沿等与本格地坪同柱问题）
     pnh_.param<double>("ground_cell_column_obstacle_m", ground_cell_column_obstacle_m_, 0.18);
+    pnh_.param<bool>("enable_obstacle_cluster_filter", enable_obstacle_cluster_filter_, false);
+    pnh_.param<double>("obstacle_cluster_tolerance", obstacle_cluster_tolerance_, 0.12);
+    pnh_.param<int>("obstacle_min_cluster_size", obstacle_min_cluster_size_, 8);
+    pnh_.param<int>("obstacle_max_cluster_size", obstacle_max_cluster_size_, 100000);
     pnh_.param<double>("clip_z_min", clip_z_min_, -2.0);
     pnh_.param<double>("clip_z_max", clip_z_max_, 2.5);
     pnh_.param<int>("min_points_per_cell", min_points_per_cell_, 2);
@@ -79,11 +86,15 @@ class TerrainTraversabilityNode {
    * 5) 从车周 seed 做 BFS 得到「可连通地面」格集合；6) 逐点分为 ground / obstacle；7) 发布。
    */
   void cloudCb(const sensor_msgs::PointCloud2ConstPtr& msg) {
-    pcl::PointCloud<pcl::PointXYZI>::Ptr in_cloud(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr in_cloud(new pcl::PointCloud<pcl::PointXYZ>());
     pcl::fromROSMsg(*msg, *in_cloud);
+    pcl::PointCloud<pcl::PointXYZ> tmp_clean;
+    std::vector<int> nan_idx;
+    pcl::removeNaNFromPointCloud(*in_cloud, tmp_clean, nan_idx);
+    in_cloud->swap(tmp_clean);
     if (in_cloud->empty()) return;
 
-    pcl::PointCloud<pcl::PointXYZI>::Ptr cloud_base(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr cloud_base(new pcl::PointCloud<pcl::PointXYZ>());
     if (msg->header.frame_id != robot_base_frame_) {
       try {
         pcl_ros::transformPointCloud(robot_base_frame_, *in_cloud, *cloud_base, tf_listener_);
@@ -96,7 +107,7 @@ class TerrainTraversabilityNode {
       *cloud_base = *in_cloud;
     }
 
-    pcl::PointCloud<pcl::PointXYZI>::Ptr clipped(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr clipped(new pcl::PointCloud<pcl::PointXYZ>());
     clipCloud(*cloud_base, *clipped);//调用 clipCloud，把 6m×4m×z带外的点扔掉。减小后面的 N，加快栅格化和 BFS；
     if (clipped->empty()) return;
 
@@ -108,30 +119,38 @@ class TerrainTraversabilityNode {
     ground_cells.reserve(grid.size() / 2);//这里的意思是预留空间，防止频繁扩容
     growConnectedGround(grid, ground_cells);
 
-    pcl::PointCloud<pcl::PointXYZI> ground, obstacle;
+    pcl::PointCloud<pcl::PointXYZ> ground, obstacle;
     ground.reserve(clipped->size() / 3);  
     obstacle.reserve(clipped->size() / 2);
     classifyPoints(*clipped, grid, ground_cells, ground, obstacle);
+    pcl::PointCloud<pcl::PointXYZ> obstacle_filtered;
+    filterObstacleClusters(obstacle, obstacle_filtered);
 
     sensor_msgs::PointCloud2 ground_msg, obstacle_msg;
     pcl::toROSMsg(ground, ground_msg);
-    pcl::toROSMsg(obstacle, obstacle_msg);
+    pcl::toROSMsg(obstacle_filtered, obstacle_msg);
     ground_msg.header = msg->header;
     obstacle_msg.header = msg->header;
     ground_msg.header.frame_id = robot_base_frame_;
     obstacle_msg.header.frame_id = robot_base_frame_;
+    // 坐标已在 robot_base_frame_；保留原始 stamp 会导致 RViz 在 Fixed Frame=map 时按旧戳查 TF 失败。
+    // 使用当前 ROS 时间（sim 模式下即 /clock），与 localization 发布的 map→body 更易对齐。
+    const ros::Time t_out = ros::Time::now();
+    ground_msg.header.stamp = t_out;
+    obstacle_msg.header.stamp = t_out;
     ground_pub_.publish(ground_msg);
     obstacle_pub_.publish(obstacle_msg);
 
     ROS_INFO_THROTTLE(1.0,
-                      "[terrain] in=%zu clipped=%zu grid=%zu ground_cells=%zu ground_pts=%zu obstacle_pts=%zu",
-                      in_cloud->size(), clipped->size(), grid.size(), ground_cells.size(), ground.size(), obstacle.size());
+                      "[terrain] in=%zu clipped=%zu grid=%zu ground_cells=%zu ground_pts=%zu obstacle_raw=%zu obstacle_filtered=%zu",
+                      in_cloud->size(), clipped->size(), grid.size(), ground_cells.size(), ground.size(),
+                      obstacle.size(), obstacle_filtered.size());
   }
 
   /**
    * 在机器人基座系下做轴对齐裁剪：限制 x/y 局部范围与 z 高度带，减少计算量并聚焦局部代价地图区域。
    */
-  void clipCloud(const pcl::PointCloud<pcl::PointXYZI>& in, pcl::PointCloud<pcl::PointXYZI>& out) const {
+  void clipCloud(const pcl::PointCloud<pcl::PointXYZ>& in, pcl::PointCloud<pcl::PointXYZ>& out) const {
     out.clear();
     out.reserve(in.size());
     for (const auto& p : in.points) {
@@ -145,7 +164,7 @@ class TerrainTraversabilityNode {
   /**
    *把刚刚筛选出来的点云压到 2.5D 栅格：每个 (ix,iy) 更新 min_z 与点数。
    */
-  void buildGrid(const pcl::PointCloud<pcl::PointXYZI>& cloud,
+  void buildGrid(const pcl::PointCloud<pcl::PointXYZ>& cloud,
                  std::unordered_map<int64_t, CellData>& grid) const {
     for (const auto& p : cloud.points) {
       int ix = static_cast<int>(std::floor(p.x / grid_resolution_));
@@ -235,11 +254,11 @@ class TerrainTraversabilityNode {
    * - 在连通地面域内：默认同柱高于 min_z 超过 ground_cell_column_obstacle_m 的仍判为 obstacle；
    * - 否则若该点相对本格 min_z 高出 obstacle_height_from_ground -> obstacle。
    */
-  void classifyPoints(const pcl::PointCloud<pcl::PointXYZI>& cloud,
+  void classifyPoints(const pcl::PointCloud<pcl::PointXYZ>& cloud,
                       const std::unordered_map<int64_t, CellData>& grid,
                       const std::unordered_set<int64_t>& ground_cells,
-                      pcl::PointCloud<pcl::PointXYZI>& ground,
-                      pcl::PointCloud<pcl::PointXYZI>& obstacle) const {
+                      pcl::PointCloud<pcl::PointXYZ>& ground,
+                      pcl::PointCloud<pcl::PointXYZ>& obstacle) const {
     for (const auto& p : cloud.points) {
       const int ix = static_cast<int>(std::floor(p.x / grid_resolution_));
       const int iy = static_cast<int>(std::floor(p.y / grid_resolution_));
@@ -259,6 +278,45 @@ class TerrainTraversabilityNode {
         if (dz_cell >= obstacle_height_from_ground_) {
           obstacle.push_back(p);
         }
+      }
+    }
+  }
+
+  /**
+   * 对 obstacle 点云做欧式聚类，滤掉过小离散簇，抑制“稀碎小点”误检。
+   */
+  void filterObstacleClusters(const pcl::PointCloud<pcl::PointXYZ>& in,
+                              pcl::PointCloud<pcl::PointXYZ>& out) const {
+    out.clear();
+    if (in.empty()) return;
+    if (!enable_obstacle_cluster_filter_) {
+      out = in;
+      return;
+    }
+    if (obstacle_min_cluster_size_ <= 1) {
+      out = in;
+      return;
+    }
+
+    pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>(in));
+    pcl::search::KdTree<pcl::PointXYZ>::Ptr tree(new pcl::search::KdTree<pcl::PointXYZ>());
+    tree->setInputCloud(cloud);
+
+    pcl::EuclideanClusterExtraction<pcl::PointXYZ> ec;
+    ec.setClusterTolerance(obstacle_cluster_tolerance_);
+    ec.setMinClusterSize(obstacle_min_cluster_size_);
+    ec.setMaxClusterSize(std::max(obstacle_min_cluster_size_, obstacle_max_cluster_size_));
+    ec.setSearchMethod(tree);
+    ec.setInputCloud(cloud);
+
+    std::vector<pcl::PointIndices> cluster_indices;
+    ec.extract(cluster_indices);
+    if (cluster_indices.empty()) return;
+
+    out.reserve(in.size());
+    for (const auto& indices : cluster_indices) {
+      for (int idx : indices.indices) {
+        out.push_back(cloud->points[static_cast<size_t>(idx)]);
       }
     }
   }
@@ -285,6 +343,10 @@ class TerrainTraversabilityNode {
   double max_step_height_;
   double obstacle_height_from_ground_;
   double ground_cell_column_obstacle_m_;
+  bool enable_obstacle_cluster_filter_;
+  double obstacle_cluster_tolerance_;
+  int obstacle_min_cluster_size_;
+  int obstacle_max_cluster_size_;
   double clip_z_min_;
   double clip_z_max_;
   int min_points_per_cell_;

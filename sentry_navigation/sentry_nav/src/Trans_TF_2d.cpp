@@ -14,7 +14,8 @@ int main(int argc, char** argv){
   tf::Transform transform_broadcaster;
   ros::Duration(1.0).sleep();
 
-  ros::Rate rate(1000);
+  ros::Rate rate(100);
+  ros::Time last_published_stamp;
   while (node.ok()){
     tf::StampedTransform transform_listener;
     
@@ -22,22 +23,26 @@ int main(int argc, char** argv){
       listener.lookupTransform("map", "body",  
                                ros::Time(0), transform_listener);
     }
-    catch (tf::TransformException ex){
-      ROS_ERROR("%s",ex.what());
+    catch (const tf::TransformException &ex){
+      ROS_ERROR("%s", ex.what());
       ros::Duration(1.0).sleep();
+      continue;
     }
+
+    if (transform_listener.stamp_ == last_published_stamp) {
+      rate.sleep();
+      continue;
+    }
+    last_published_stamp = transform_listener.stamp_;
+
     float robot_pose_x=transform_listener.getOrigin().x();
     float robot_pose_y=transform_listener.getOrigin().y();
-    float robot_pose_z=0;
-    float robot_oriation_x=transform_listener.getRotation().getX();
-    float robot_oriation_y=transform_listener.getRotation().getY();
     float robot_oriation_z=transform_listener.getRotation().getZ();
     float robot_oriation_w=transform_listener.getRotation().getW();
 
     transform_broadcaster.setOrigin( tf::Vector3(robot_pose_x, robot_pose_y, 0.0) );
     transform_broadcaster.setRotation( tf::Quaternion(0, 0, robot_oriation_z, robot_oriation_w) );
-    broadcaster.sendTransform(tf::StampedTransform(transform_broadcaster, ros::Time::now(), "map", "body_2d"));
-    
+    broadcaster.sendTransform(tf::StampedTransform(transform_broadcaster, transform_listener.stamp_, "map", "body_2d"));
 
     rate.sleep();
   }

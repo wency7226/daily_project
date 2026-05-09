@@ -10,13 +10,16 @@
  *
  * 坐标：统一变换到 robot_base_frame（默认 body_foot），与 move_base 基座一致便于后续接 costmap。
  */
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include <laser_geometry/laser_geometry.h>
+#include <pcl/filters/filter.h>
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
@@ -71,6 +74,7 @@ class TerrainObstacleGateNode {
     pnh_.param<bool>("use_livox_slice", use_livox_slice_, false);
     pnh_.param<double>("scan_obstacle_z_min", scan_obstacle_z_min_, -1.0);
     pnh_.param<double>("scan_obstacle_z_max", scan_obstacle_z_max_, 2.0);
+    pnh_.param<double>("slice_crop_xy_half", slice_crop_xy_half_, 50.0);
     pnh_.param<int>("min_points_per_ground_cell", min_points_per_ground_cell_, 2);
     // 方案一开关：按 (ix,iy) 是否命中地面栅格判 reject（忽略 scan 的 z）。
     // 因 LaserScan 投回 3D 后所有点 z=0，z 比高差不再可用，该开关默认打开。
@@ -88,6 +92,14 @@ class TerrainObstacleGateNode {
     pnh_.param<bool>("publish_fused_on_obstacle_cloud", publish_fused_on_obstacle_cloud_, true);
     // 两次 fused 发布之间的最小间隔（秒），减轻 Livox 与 /scan 同周期双发
     pnh_.param<double>("fused_publish_min_interval_sec", fused_publish_min_interval_sec_, 0.02);
+    // 未知区策略：当点周围找不到 ground 栅格时，是否按障碍保守接收。
+    // true: 未知区 -> accepted（更保守，易出现边缘环形障碍）
+    // false: 未知区 -> rejected（更干净，优先抑制“整圈障碍”）
+    pnh_.param<bool>("accept_unknown_as_obstacle", accept_unknown_as_obstacle_, true);
+    // 时间同步容忍：ground / terrain obstacle 相对当前门控输入的最大允许时差（秒）。
+    // 超时则视为陈旧数据并丢弃，减少“人走后短暂拖影”。
+    pnh_.param<double>("max_ground_grid_age_sec", max_ground_grid_age_sec_, 0.20);
+    pnh_.param<double>("max_terrain_obs_age_sec", max_terrain_obs_age_sec_, 0.20);
 
     if (enable_ab_compare_) {
       scan_sub_ = nh_.subscribe(scan_topic_, 5, &TerrainObstacleGateNode::scanCb, this);
@@ -117,32 +129,37 @@ class TerrainObstacleGateNode {
   }
   /** 方案二输入：缓存最近一帧 livox 点云（变换到 robot_base_frame 后）。 */
   void livoxCb(const sensor_msgs::PointCloud2ConstPtr& msg) {
-    pcl::PointCloud<pcl::PointXYZI> cloud;
+    pcl::PointCloud<pcl::PointXYZ> cloud;
     pcl::fromROSMsg(*msg, cloud);
-    pcl::PointCloud<pcl::PointXYZI> cloud_base;
+    pcl::PointCloud<pcl::PointXYZ> cloud_base;
     if (!toBaseFrame(cloud, msg->header.frame_id, cloud_base)) return;
 
-    if (slice_voxel_size_ > 1e-6) {
-      pcl::VoxelGrid<pcl::PointXYZI> vg;
+    pcl::PointCloud<pcl::PointXYZ> cloud_clean;
+    std::vector<int> nan_idx;
+    pcl::removeNaNFromPointCloud(cloud_base, cloud_clean, nan_idx);
+    cloud_base.swap(cloud_clean);
+    clipSliceCloudRoi(cloud_base);
+
+    if (slice_voxel_size_ > 1e-6 && !cloud_base.empty()) {
+      pcl::VoxelGrid<pcl::PointXYZ> vg;
       vg.setInputCloud(cloud_base.makeShared());
-      vg.setLeafSize(static_cast<float>(slice_voxel_size_),
-                     static_cast<float>(slice_voxel_size_),
-                     static_cast<float>(slice_voxel_size_));
-      pcl::PointCloud<pcl::PointXYZI> filtered;
+      const float lf = static_cast<float>(slice_voxel_size_);
+      vg.setLeafSize(lf, lf, lf);
+      pcl::PointCloud<pcl::PointXYZ> filtered;
       vg.filter(filtered);
       cloud_base.swap(filtered);
     }
 
     std::lock_guard<std::mutex> lk(data_mutex_);
-    latest_slice_cloud_.reset(new pcl::PointCloud<pcl::PointXYZI>(cloud_base));
+    latest_slice_cloud_.reset(new pcl::PointCloud<pcl::PointXYZ>(cloud_base));
     last_slice_stamp_ = msg->header.stamp;
   }
 
   /** 方案二主节拍：从最近 livox 帧做薄片门控，再与 terrain obstacle 融合。 */
   void tickCb(const ros::TimerEvent&) {
-    pcl::PointCloud<pcl::PointXYZI>::Ptr slice(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr slice(new pcl::PointCloud<pcl::PointXYZ>());
     std::unordered_map<int64_t, CellData> grid_copy;
-    pcl::PointCloud<pcl::PointXYZI>::Ptr terrain_obs(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr terrain_obs(new pcl::PointCloud<pcl::PointXYZ>());
     ros::Time slice_stamp;
     ros::Time last_g;
     ros::Time last_o;
@@ -156,13 +173,19 @@ class TerrainObstacleGateNode {
       last_g = last_ground_stamp_;
       last_o = last_obs_stamp_;
     }
+    if (!isStampFresh(last_g, slice_stamp, max_ground_grid_age_sec_)) {
+      grid_copy.clear();
+    }
+    if (!isStampFresh(last_o, slice_stamp, max_terrain_obs_age_sec_)) {
+      terrain_obs->clear();
+    }
 
-    pcl::PointCloud<pcl::PointXYZI> accepted, rejected;
+    pcl::PointCloud<pcl::PointXYZ> accepted, rejected;
     accepted.reserve(slice->size() / 2);
     rejected.reserve(slice->size() / 2);
     gateSlicePoints(*slice, grid_copy, accepted, rejected);
 
-    pcl::PointCloud<pcl::PointXYZI> fused = *terrain_obs;
+    pcl::PointCloud<pcl::PointXYZ> fused = *terrain_obs;
     if (include_scan_in_fused_) {
       fused += accepted;
     }
@@ -185,9 +208,9 @@ class TerrainObstacleGateNode {
    * 后续 scan 门控用该栅格估计「脚下地面高度」。
    */
   void groundCb(const sensor_msgs::PointCloud2ConstPtr& msg) {
-    pcl::PointCloud<pcl::PointXYZI>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>());
     pcl::fromROSMsg(*msg, *cloud);
-    pcl::PointCloud<pcl::PointXYZI>::Ptr cloud_base(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr cloud_base(new pcl::PointCloud<pcl::PointXYZ>());
     if (!toBaseFrame(*cloud, msg->header.frame_id, *cloud_base)) return;
 
     std::unordered_map<int64_t, CellData> local_grid;
@@ -211,9 +234,9 @@ class TerrainObstacleGateNode {
    * scan 到来时与 accepted 部分拼成 fused；同时建立 obstacle_grid_，用于方案一的墙/椅豁免。
    */
   void terrainObsCb(const sensor_msgs::PointCloud2ConstPtr& msg) {
-    pcl::PointCloud<pcl::PointXYZI>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>());
     pcl::fromROSMsg(*msg, *cloud);
-    pcl::PointCloud<pcl::PointXYZI>::Ptr cloud_base(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr cloud_base(new pcl::PointCloud<pcl::PointXYZ>());
     if (!toBaseFrame(*cloud, msg->header.frame_id, *cloud_base)) return;
 
     std::unordered_set<int64_t> obs_cells;
@@ -226,7 +249,7 @@ class TerrainObstacleGateNode {
 
     {
       std::lock_guard<std::mutex> lk(data_mutex_);
-      latest_terrain_obstacles_.reset(new pcl::PointCloud<pcl::PointXYZI>(*cloud_base));
+      latest_terrain_obstacles_.reset(new pcl::PointCloud<pcl::PointXYZ>(*cloud_base));
       obstacle_cells_.swap(obs_cells);
       last_obs_stamp_ = msg->header.stamp;
     }
@@ -250,14 +273,16 @@ class TerrainObstacleGateNode {
       return;
     }
 
-    pcl::PointCloud<pcl::PointXYZI> scan_cloud;
+    pcl::PointCloud<pcl::PointXYZ> scan_cloud;
     pcl::fromROSMsg(scan_cloud_msg, scan_cloud);
-    pcl::PointCloud<pcl::PointXYZI> scan_base;
+    pcl::PointCloud<pcl::PointXYZ> scan_base;
     if (!toBaseFrame(scan_cloud, scan->header.frame_id, scan_base)) return;
 
     std::unordered_map<int64_t, CellData> grid_copy;
     std::unordered_set<int64_t> obs_cells_copy;
-    pcl::PointCloud<pcl::PointXYZI>::Ptr terrain_obs(new pcl::PointCloud<pcl::PointXYZI>());
+    pcl::PointCloud<pcl::PointXYZ>::Ptr terrain_obs(new pcl::PointCloud<pcl::PointXYZ>());
+    ros::Time last_g;
+    ros::Time last_o;
     {
       std::lock_guard<std::mutex> lk(data_mutex_);
       grid_copy = ground_grid_;
@@ -265,24 +290,28 @@ class TerrainObstacleGateNode {
       if (latest_terrain_obstacles_) {
         *terrain_obs = *latest_terrain_obstacles_;
       }
+      last_g = last_ground_stamp_;
+      last_o = last_obs_stamp_;
+    }
+    if (!isStampFresh(last_g, scan->header.stamp, max_ground_grid_age_sec_)) {
+      grid_copy.clear();
+      obs_cells_copy.clear();
+    }
+    if (!isStampFresh(last_o, scan->header.stamp, max_terrain_obs_age_sec_)) {
+      terrain_obs->clear();
+      obs_cells_copy.clear();
     }
 
-    pcl::PointCloud<pcl::PointXYZI> accepted, rejected;
+    pcl::PointCloud<pcl::PointXYZ> accepted, rejected;
     accepted.reserve(scan_base.size() / 2);
     rejected.reserve(scan_base.size() / 2);
     gateScanPoints(scan_base, grid_copy, obs_cells_copy, accepted, rejected);
 
-    pcl::PointCloud<pcl::PointXYZI> fused = *terrain_obs;
+    pcl::PointCloud<pcl::PointXYZ> fused = *terrain_obs;
     if (include_scan_in_fused_) {
       fused += accepted;
     }
 
-    ros::Time last_g, last_o;
-    {
-      std::lock_guard<std::mutex> lk(data_mutex_);
-      last_g = last_ground_stamp_;
-      last_o = last_obs_stamp_;
-    }
     if (enable_ab_compare_) {
       publishDebugCloud(plan1_accepted_pub_, accepted, scan->header.stamp);
       publishDebugCloud(plan1_rejected_pub_, rejected, scan->header.stamp);
@@ -296,9 +325,9 @@ class TerrainObstacleGateNode {
 
   /** obstacle_cloud 到达时补发一次 fused（无 scan 分支；accepted/rejected 发空）。 */
   void publishFusedFromTerrainObs(const ros::Time& obstacle_stamp) {
-    pcl::PointCloud<pcl::PointXYZI> empty_acc;
-    pcl::PointCloud<pcl::PointXYZI> empty_rej;
-    pcl::PointCloud<pcl::PointXYZI> fused;
+    pcl::PointCloud<pcl::PointXYZ> empty_acc;
+    pcl::PointCloud<pcl::PointXYZ> empty_rej;
+    pcl::PointCloud<pcl::PointXYZ> fused;
     ros::Time last_g, last_o;
     {
       std::lock_guard<std::mutex> lk(data_mutex_);
@@ -317,9 +346,9 @@ class TerrainObstacleGateNode {
    * - stamp 策略：实车下钳到 ros::Time::now()（或更新的 last_g/last_o），
    *   避免 costmap 因为 stamp 过旧而 TF 失败、整帧丢弃。
    */
-  void publishFusedOutput(const pcl::PointCloud<pcl::PointXYZI>& fused,
-                          const pcl::PointCloud<pcl::PointXYZI>& accepted,
-                          const pcl::PointCloud<pcl::PointXYZI>& rejected,
+  void publishFusedOutput(const pcl::PointCloud<pcl::PointXYZ>& fused,
+                          const pcl::PointCloud<pcl::PointXYZ>& accepted,
+                          const pcl::PointCloud<pcl::PointXYZ>& rejected,
                           const ros::Time& stamp_hint,
                           const ros::Time& last_g,
                           const ros::Time& last_o) {
@@ -357,6 +386,11 @@ class TerrainObstacleGateNode {
       if (!tf_latest.isZero() && fused_stamp < tf_latest) {
         fused_stamp = tf_latest;
       }
+      // costmap 丢弃条件：stamp + transform_tolerance < now；播包/异步融合时 slice 戳可能落后数十秒。
+      const ros::Duration kMaxLag(2.5);  // 略小于 costmap transform_tolerance（默认常配 3s）
+      if (!now.isZero() && fused_stamp < now - kMaxLag) {
+        fused_stamp = now;
+      }
     }
 
     fused_msg.header.stamp = fused_stamp;
@@ -371,7 +405,7 @@ class TerrainObstacleGateNode {
 
   /** 发布 A/B 对比调试点云（不参与主 fused 输出）。 */
   void publishDebugCloud(ros::Publisher& pub,
-                         const pcl::PointCloud<pcl::PointXYZI>& cloud,
+                         const pcl::PointCloud<pcl::PointXYZ>& cloud,
                          const ros::Time& stamp_hint) {
     if (!pub) return;
     sensor_msgs::PointCloud2 msg;
@@ -396,11 +430,11 @@ class TerrainObstacleGateNode {
    *   [B] 旧规则：邻域 ground_match_radius 内找地面 min_z，按 dz 分 accepted/rejected。
    *              （LaserScan z=0 情况下 dz 恒大，基本失效；保留给 3D scan 备用。）
    */
-  void gateScanPoints(const pcl::PointCloud<pcl::PointXYZI>& scan_base,
+  void gateScanPoints(const pcl::PointCloud<pcl::PointXYZ>& scan_base,
                       const std::unordered_map<int64_t, CellData>& grid,
                       const std::unordered_set<int64_t>& obs_cells,
-                      pcl::PointCloud<pcl::PointXYZI>& accepted,
-                      pcl::PointCloud<pcl::PointXYZI>& rejected) const {
+                      pcl::PointCloud<pcl::PointXYZ>& accepted,
+                      pcl::PointCloud<pcl::PointXYZ>& rejected) const {
     const int n_ground = std::max(1, static_cast<int>(std::ceil(ground_match_radius_ / grid_resolution_)));
     const int n_obs = std::max(1, static_cast<int>(std::ceil(obstacle_match_radius_ / grid_resolution_)));
     for (const auto& p : scan_base.points) {
@@ -426,28 +460,27 @@ class TerrainObstacleGateNode {
             has_ground = true; break;
           }
         }
-        if (has_ground) rejected.push_back(p);  // 连通地面上的 2D 回波 -> 地面
-        else            accepted.push_back(p);  // 未知区保安全
+        if (has_ground) {
+          rejected.push_back(p);  // 连通地面上的 2D 回波 -> 地面
+        } else {
+          if (accept_unknown_as_obstacle_) accepted.push_back(p);
+          else rejected.push_back(p);
+        }
         continue;
       }
 
-      bool found_ground = false;
       float best_ground_z = std::numeric_limits<float>::infinity();
-      for (int dx = -n_ground; dx <= n_ground; ++dx) {
-        for (int dy = -n_ground; dy <= n_ground; ++dy) {
-          auto it = grid.find(makeKey(ix + dx, iy + dy));
-          if (it == grid.end()) continue;
-          if (it->second.count < min_points_per_ground_cell_) continue;
-          found_ground = true;
-          best_ground_z = std::min(best_ground_z, it->second.min_z);
-        }
-      }
+      const bool found_ground = estimateGroundZ(ix, iy, n_ground, grid, best_ground_z);
 
-      if (!found_ground) { accepted.push_back(p); continue; }
+      if (!found_ground) {
+        if (accept_unknown_as_obstacle_) accepted.push_back(p);
+        else rejected.push_back(p);
+        continue;
+      }
       const double dz = static_cast<double>(p.z - best_ground_z);
       if (dz <= max_scan_height_over_ground_) rejected.push_back(p);
       else if (dz >= min_scan_height_obstacle_) accepted.push_back(p);
-      else accepted.push_back(p);
+      else rejected.push_back(p);  // 中间带按地面处理，抑制小坡与贴地噪点误检
     }
   }
 
@@ -459,29 +492,21 @@ class TerrainObstacleGateNode {
    * - min_scan_height_obstacle_ <= dz <= scan_slice_z_high_：accepted
    * - dz > scan_slice_z_high_：忽略（过高，交给 terrain obstacle）
    */
-  void gateSlicePoints(const pcl::PointCloud<pcl::PointXYZI>& slice_base,
+  void gateSlicePoints(const pcl::PointCloud<pcl::PointXYZ>& slice_base,
                        const std::unordered_map<int64_t, CellData>& grid,
-                       pcl::PointCloud<pcl::PointXYZI>& accepted,
-                       pcl::PointCloud<pcl::PointXYZI>& rejected) const {
+                       pcl::PointCloud<pcl::PointXYZ>& accepted,
+                       pcl::PointCloud<pcl::PointXYZ>& rejected) const {
     const int n_ground = std::max(1, static_cast<int>(std::ceil(ground_match_radius_ / grid_resolution_)));
     for (const auto& p : slice_base.points) {
       int ix = static_cast<int>(std::floor(p.x / grid_resolution_));
       int iy = static_cast<int>(std::floor(p.y / grid_resolution_));
 
-      bool found_ground = false;
       float best_ground_z = std::numeric_limits<float>::infinity();
-      for (int dx = -n_ground; dx <= n_ground; ++dx) {
-        for (int dy = -n_ground; dy <= n_ground; ++dy) {
-          auto it = grid.find(makeKey(ix + dx, iy + dy));
-          if (it == grid.end()) continue;
-          if (it->second.count < min_points_per_ground_cell_) continue;
-          found_ground = true;
-          best_ground_z = std::min(best_ground_z, it->second.min_z);
-        }
-      }
+      const bool found_ground = estimateGroundZ(ix, iy, n_ground, grid, best_ground_z);
 
       if (!found_ground) {
-        accepted.push_back(p);  // 未知区保安全
+        if (accept_unknown_as_obstacle_) accepted.push_back(p);  // 未知区保安全
+        else rejected.push_back(p);  // 未知区按地面/忽略处理，避免边缘整圈障碍
         continue;
       }
 
@@ -490,19 +515,70 @@ class TerrainObstacleGateNode {
       if (dz > scan_slice_z_high_) continue;
       if (dz <= max_scan_height_over_ground_) {
         rejected.push_back(p);
-      } else {
+      } else if (dz >= min_scan_height_obstacle_) {
         accepted.push_back(p);
+      } else {
+        rejected.push_back(p);  // 中间带按地面处理，降低小坡/地面起伏误检
       }
     }
+  }
+
+  /**
+   * 在 (ix, iy) 邻域估计地面高度：使用中位数而非最小值，减少斜坡/坑洼场景的系统性抬高误检。
+   */
+  bool estimateGroundZ(int ix, int iy, int n_ground,
+                       const std::unordered_map<int64_t, CellData>& grid,
+                       float& ground_z) const {
+    std::vector<float> z_samples;
+    z_samples.reserve(static_cast<size_t>((2 * n_ground + 1) * (2 * n_ground + 1)));
+    for (int dx = -n_ground; dx <= n_ground; ++dx) {
+      for (int dy = -n_ground; dy <= n_ground; ++dy) {
+        auto it = grid.find(makeKey(ix + dx, iy + dy));
+        if (it == grid.end()) continue;
+        if (it->second.count < min_points_per_ground_cell_) continue;
+        z_samples.push_back(it->second.min_z);
+      }
+    }
+    if (z_samples.empty()) return false;
+    const size_t mid = z_samples.size() / 2;
+    std::nth_element(z_samples.begin(), z_samples.begin() + mid, z_samples.end());
+    ground_z = z_samples[mid];
+    return true;
+  }
+
+  bool isStampFresh(const ros::Time& data_stamp,
+                    const ros::Time& ref_stamp,
+                    double max_age_sec) const {
+    if (max_age_sec <= 0.0) return true;
+    if (data_stamp.isZero() || ref_stamp.isZero()) return true;
+    const double dt = std::fabs((ref_stamp - data_stamp).toSec());
+    return dt <= max_age_sec;
+  }
+
+  void clipSliceCloudRoi(pcl::PointCloud<pcl::PointXYZ>& cloud) const {
+    pcl::PointCloud<pcl::PointXYZ> out;
+    out.reserve(cloud.size());
+    const double xy = slice_crop_xy_half_;
+    constexpr float kZLo = -500.f;
+    constexpr float kZHi = 500.f;
+    for (const auto& p : cloud.points) {
+      if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+      const double ax = std::fabs(static_cast<double>(p.x));
+      const double ay = std::fabs(static_cast<double>(p.y));
+      if (ax > xy || ay > xy) continue;
+      if (p.z < kZLo || p.z > kZHi) continue;
+      out.push_back(p);
+    }
+    cloud.swap(out);
   }
 
   /**
    * 将点云从 src_frame 变换到 robot_base_frame_。
    * @return 成功 true；TF 失败 false，调用方应跳过本帧避免错误融合。
    */
-  bool toBaseFrame(const pcl::PointCloud<pcl::PointXYZI>& in,
+  bool toBaseFrame(const pcl::PointCloud<pcl::PointXYZ>& in,
                    const std::string& src_frame,
-                   pcl::PointCloud<pcl::PointXYZI>& out) {
+                   pcl::PointCloud<pcl::PointXYZ>& out) {
     if (src_frame == robot_base_frame_) {
       out = in;
       return true;
@@ -538,8 +614,8 @@ class TerrainObstacleGateNode {
   std::mutex data_mutex_;
   std::unordered_map<int64_t, CellData> ground_grid_;
   std::unordered_set<int64_t> obstacle_cells_;
-  pcl::PointCloud<pcl::PointXYZI>::Ptr latest_terrain_obstacles_;
-  pcl::PointCloud<pcl::PointXYZI>::Ptr latest_slice_cloud_;
+  pcl::PointCloud<pcl::PointXYZ>::Ptr latest_terrain_obstacles_;
+  pcl::PointCloud<pcl::PointXYZ>::Ptr latest_slice_cloud_;
   ros::Time last_ground_stamp_;
   ros::Time last_obs_stamp_;
   ros::Time last_slice_stamp_;
@@ -566,6 +642,7 @@ class TerrainObstacleGateNode {
   double scan_slice_z_low_;
   double scan_slice_z_high_;
   double slice_voxel_size_;
+  double slice_crop_xy_half_;
   double scan_obstacle_z_min_;
   double scan_obstacle_z_max_;
   int min_points_per_ground_cell_;
@@ -574,6 +651,9 @@ class TerrainObstacleGateNode {
   bool enable_ab_compare_;
   bool include_scan_in_fused_;
   bool publish_fused_on_obstacle_cloud_;
+  bool accept_unknown_as_obstacle_;
+  double max_ground_grid_age_sec_;
+  double max_terrain_obs_age_sec_;
   double fused_publish_min_interval_sec_;
 };
 

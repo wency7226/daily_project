@@ -15,17 +15,23 @@ clip_z_max: 0.30
 # connectivity parameters
 grid_resolution: 0.10
 # 车周种子半径（米）：过小 + Livox 脚下盲区时易出现 ground_cells=0、地面点云为空
-seed_radius: 1.00
-# 当上面范围内无合法种子时，在更大半径内用 min_points_seed_relaxed 再试（默认 2.5m / 1 点）
-seed_radius_fallback: 2.50
-min_points_seed_relaxed: 1
+seed_radius: 1.60
+# 当近场无种子时，fallback 改为更保守：缩小半径并提高点数阈值，减少把人脚低点当作地面起点
+seed_radius_fallback: 2.00
+min_points_seed_relaxed: 3
 # BFS 连通：先放宽到稳态值，降低地面被切断导致的误判抖动
 max_slope_deg: 20.0
-max_step_height: 0.15
-min_points_per_cell: 2
+max_step_height: 0.10
+min_points_per_cell: 3
 
 # 非连通格：提高阈值，抑制低位噪声进入 obstacle
 obstacle_height_from_ground: 0.12
-# 连通地面格内同柱改判阈值回调，避免轻微起伏被打成障碍
-ground_cell_column_obstacle_m: 0.06
+# 连通地面格内同柱改判阈值收紧，降低“贴地人体点”并入 ground 的概率
+ground_cell_column_obstacle_m: 0.05
+
+# obstacle 后处理：欧式聚类去除离散小碎点
+enable_obstacle_cluster_filter: true
+obstacle_cluster_tolerance: 0.14
+obstacle_min_cluster_size: 5
+obstacle_max_cluster_size: 100000
 

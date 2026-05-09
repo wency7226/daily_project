@@ -1,11 +1,11 @@
 <launch>
 
     <!-- Force wall time to avoid stale simulated-time TF stamps. -->
-    <param name="/use_sim_time" value="false" />
+    <param name="/use_sim_time" value="true" />
 
 
     <node pkg="move_base" type="move_base" respawn="false" name="move_base" output="screen"
-          clear_params="true" args="/map:=prior_map /odom:=Odometry">
+          clear_params="true" args="/odom:=Odometry">
 
 
 
@@ -22,13 +22,15 @@
     </node>
 
     <node pkg="sentry_nav" type="trans_tf_2d" name="trans_tF_2d" />
+    <!-- costmap 的 robot_base_frame=body_foot；定位发 map→body。须与 run.launch 一致连接 body→body_foot。 -->
+    <node pkg="tf2_ros" type="static_transform_publisher" name="tf_body_to_body_foot"
+          args="0 0 0 0 0 0 body body_foot" />
     <!-- <node pkg="sentry_nav" type="trans_tf_2d_odom" name="trans_tF_2d_odom" />
     <node pkg="sentry_nav" type="trans_odom_2d" name="trans_odom_2d" /> -->
     <!-- 启动地形分割+门控融合流水线，输出 /terrain/obstacle_fused 给代价地图使用 -->
     <include file="$(find sentry_nav)/launch/terrain_pipeline.launch">
     </include>
-    <include file="$(find velocity_smoother_ema)/launch/velocity_smoother_ema.launch">
-    </include>
+  
 
 
 </launch>

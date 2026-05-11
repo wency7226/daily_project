@@ -4,8 +4,8 @@ local_costmap:
    # FIX(ground_test_419): robot_foot_init 常是初始固定帧，rolling_window 不会随车体移动，
    # 会导致传感器原点落到局部代价地图窗口外（出现 out of map bounds/raytrace 警告）。
    robot_base_frame: body_foot
-   update_frequency: 9.0 #3
-   publish_frequency: 6.0
+   update_frequency: 10.0 #3
+   publish_frequency: 8.0
    rolling_window: true
    width: 8.0
    height: 8.0

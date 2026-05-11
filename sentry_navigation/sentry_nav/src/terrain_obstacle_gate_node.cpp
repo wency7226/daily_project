@@ -65,6 +65,8 @@ class TerrainObstacleGateNode {
     pnh_.param<std::string>("plan2_rejected_topic", plan2_rejected_topic_, "/terrain/plan2_rejected");
 
     pnh_.param<double>("grid_resolution", grid_resolution_, 0.10);
+    // 地面参考高度估计方式：true 用邻域中位数（更抗异常点），false 用最小值（更敏感）。
+    pnh_.param<bool>("use_median_ground_z", use_median_ground_z_, true);
     pnh_.param<double>("ground_match_radius", ground_match_radius_, 0.15);
     pnh_.param<double>("max_scan_height_over_ground", max_scan_height_over_ground_, 0.10);
     pnh_.param<double>("min_scan_height_obstacle", min_scan_height_obstacle_, 0.15);
@@ -585,9 +587,13 @@ class TerrainObstacleGateNode {
       }
     }
     if (z_samples.empty()) return false;
-    const size_t mid = z_samples.size() / 2;
-    std::nth_element(z_samples.begin(), z_samples.begin() + mid, z_samples.end());
-    ground_z = z_samples[mid];
+    if (use_median_ground_z_) {
+      const size_t mid = z_samples.size() / 2;
+      std::nth_element(z_samples.begin(), z_samples.begin() + mid, z_samples.end());
+      ground_z = z_samples[mid];
+    } else {
+      ground_z = *std::min_element(z_samples.begin(), z_samples.end());
+    }
     return true;
   }
 
@@ -703,6 +709,7 @@ class TerrainObstacleGateNode {
   std::string plan2_rejected_topic_;
 
   double grid_resolution_;
+  bool use_median_ground_z_;
   double ground_match_radius_;
   double obstacle_match_radius_;
   double max_scan_height_over_ground_;

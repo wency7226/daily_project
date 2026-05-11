@@ -5,10 +5,10 @@ robot_base_frame: body #livox_frame
 # 方案二开关：true 使用 Livox 3D 薄片门控；false 使用方案一（/scan + 地面格命中）
 use_livox_slice: true
 input_slice_cloud_topic: /livox/lidar_filter1
-slice_voxel_size: 0.06
-# 方案二主循环周期（秒）：0.05=20Hz，0.03≈33Hz
-tick_period_sec: 0.03
-slice_crop_xy_half: 4.5
+slice_voxel_size: 0.05
+# 方案二主循环周期（秒）：0.05=20Hz
+tick_period_sec: 0.05
+slice_crop_xy_half: 5
 
 # A/B 对比模式：室内调参阶段建议开启，主输出仍由 use_livox_slice 决定
 enable_ab_compare: false
@@ -30,44 +30,45 @@ gate_by_ground_cells: true
 obstacle_match_radius: 0.20
 # 是否把 scan_accepted 加入 fused（默认关闭：避免 LaserScan z=0 层在 map 下形成一层幻影障碍）
 # 若关闭后发现 Livox 盲区里遗漏障碍，再改成 true，或上方案二（3D 薄片）
-include_scan_in_fused: true  #这里可以融合相机的信息，给近处补盲
-# 动态场景关闭 terrain_obs 并入：减少“人走后轻微残影”
-include_terrain_obs_in_fused: false
+include_scan_in_fused: true
+# 并入 terrain_obs，保证 fused 连续输出
+include_terrain_obs_in_fused: true
 # 未知区（找不到 ground 栅格）是否按障碍接收。为避免局部地图边缘“整圈障碍”，建议 false。
 accept_unknown_as_obstacle: false
 # 未知区近距离补收（米）：人/树进近距离时即便无地面参考也能入障碍
-accept_unknown_near_radius_m: 1.2
+accept_unknown_near_radius_m: 0.0
 # 连续低坡抑制：坡度低于阈值且高差不大时按地面处理
 enable_slope_gate: true
-slope_ground_max_deg: 16.0
-slope_ground_max_dz: 0.28
-# 门控输入时间对齐容忍（秒）：超时数据不参与融合，减少人走后短暂拖影
-max_ground_grid_age_sec: 0.12
-max_terrain_obs_age_sec: 0.08
+slope_ground_max_deg: 14.0
+slope_ground_max_dz: 0.18
+# 开启时间新鲜度过滤，减少地面/障碍缓存滞后导致的误判与拖影
+max_ground_grid_age_sec: 0.00
+max_terrain_obs_age_sec: 0.00
 
-# obstacle_cloud 每帧更新时是否也发布 fused（推荐 true）：否则 fused 只在 /scan 回调里发，
-# 人走后 obstacle 已空但 scan 未触发时，局部 costmap 会长时间不 raytrace 清除。
+# terrain_obs 到达时也驱动 fused 发布
 publish_fused_on_obstacle_cloud: true
 # 两次 fused 发布最小间隔（秒），减轻 Livox+scan 同周期双发时的重复计算
 fused_publish_min_interval_sec: 0.01
 
 grid_resolution: 0.10
-ground_match_radius: 0.30
+# 地面参考高度估计方式：true=中位数（更稳），false=最小值（更敏感）
+use_median_ground_z: true
+ground_match_radius: 0.20
 
 # 相对地面 min_z 的门控阈值（与坐标系无关）
-# dz <= 0.08 -> rejected（地面/斜坡回波）
-# dz >= 0.15 -> accepted（真障碍）；中间带保守 accepted
-max_scan_height_over_ground: 0.10
-min_scan_height_obstacle: 0.15
+# dz <= 0.07 -> rejected（地面/斜坡回波）
+# dz >= 0.18 -> accepted（真障碍）；中间带按地面处理
+max_scan_height_over_ground: 0.07
+min_scan_height_obstacle: 0.18
 
 # 方案二薄片门控（相对地面 dz，按室内场景收敛）
-# dz < low 忽略，low~0.08 reject，>=0.15 accept，>high 忽略
-scan_slice_z_low: 0.01
+# dz < low 忽略，low~0.07 reject，>=0.18 accept，>high 忽略
+scan_slice_z_low: 0.00
 scan_slice_z_high: 1.20
 
 # scan 参与门控的 z 带（livox_frame 下）。
 # 地面 ≈ -1.65m，下界留 0.1m 余量，上界到雷达略上方 0.30m 足够包含头部区域。
 scan_obstacle_z_min: -2.75
 scan_obstacle_z_max: 0.30
-min_points_per_ground_cell: 1
+min_points_per_ground_cell: 2
 

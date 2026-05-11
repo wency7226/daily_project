@@ -8,7 +8,7 @@ obstacle_layer:
   # 这里是 obstacle_layer 自身的高度带：livox_frame 下地面约 -1.65m，取 [-2.0, 0.30] 包住 fused 输出
   max_obstacle_height: 0.30
   min_obstacle_height: -2.00
-  obstacle_range: 4.0
+  obstacle_range: 5.0
   raytrace_range: 5.0
   inflation_radius: 0.15
   combination_method: 1

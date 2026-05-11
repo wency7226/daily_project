@@ -71,6 +71,7 @@ class TerrainObstacleGateNode {
     pnh_.param<double>("scan_slice_z_low", scan_slice_z_low_, -0.05);
     pnh_.param<double>("scan_slice_z_high", scan_slice_z_high_, 1.80);
     pnh_.param<double>("slice_voxel_size", slice_voxel_size_, 0.05);
+    pnh_.param<double>("tick_period_sec", tick_period_sec_, 0.05);
     pnh_.param<bool>("use_livox_slice", use_livox_slice_, false);
     pnh_.param<double>("scan_obstacle_z_min", scan_obstacle_z_min_, -1.0);
     pnh_.param<double>("scan_obstacle_z_max", scan_obstacle_z_max_, 2.0);
@@ -87,6 +88,8 @@ class TerrainObstacleGateNode {
     //   false -> fused = terrain_obs（避免 LaserScan z=0 在 map 下形成一层幻影障碍）
     // 开关关闭时，scan_accepted / scan_rejected 话题仍正常发布，方便调试。
     pnh_.param<bool>("include_scan_in_fused", include_scan_in_fused_, false);
+    // 是否把一级 terrain obstacle 并入 fused。动态人形场景下可关闭以抑制残影。
+    pnh_.param<bool>("include_terrain_obs_in_fused", include_terrain_obs_in_fused_, true);
     // obstacle_cloud 每帧更新时是否也发布 fused：开启后 costmap 清 raytrace 将不再依赖 /scan 节拍，
     // 可避免「人走了但 local_costmap 迟迟不更新」。
     pnh_.param<bool>("publish_fused_on_obstacle_cloud", publish_fused_on_obstacle_cloud_, true);
@@ -96,6 +99,13 @@ class TerrainObstacleGateNode {
     // true: 未知区 -> accepted（更保守，易出现边缘环形障碍）
     // false: 未知区 -> rejected（更干净，优先抑制“整圈障碍”）
     pnh_.param<bool>("accept_unknown_as_obstacle", accept_unknown_as_obstacle_, true);
+    // 未知区近距离补收（米）：即便 accept_unknown_as_obstacle=false，近距离未知点仍可按障碍接收，
+    // 避免“人/树进入后偶发不显示”。<=0 表示关闭。
+    pnh_.param<double>("accept_unknown_near_radius_m", accept_unknown_near_radius_m_, 0.0);
+    // 斜坡抑制：局部地面坡度低于阈值且点高差不大时，按地面处理，减少“连续斜坡被当障碍”。
+    pnh_.param<bool>("enable_slope_gate", enable_slope_gate_, false);
+    pnh_.param<double>("slope_ground_max_deg", slope_ground_max_deg_, 12.0);
+    pnh_.param<double>("slope_ground_max_dz", slope_ground_max_dz_, 0.20);
     // 时间同步容忍：ground / terrain obstacle 相对当前门控输入的最大允许时差（秒）。
     // 超时则视为陈旧数据并丢弃，减少“人走后短暂拖影”。
     pnh_.param<double>("max_ground_grid_age_sec", max_ground_grid_age_sec_, 0.20);
@@ -104,10 +114,12 @@ class TerrainObstacleGateNode {
     if (enable_ab_compare_) {
       scan_sub_ = nh_.subscribe(scan_topic_, 5, &TerrainObstacleGateNode::scanCb, this);
       slice_sub_ = nh_.subscribe(input_slice_cloud_topic_, 2, &TerrainObstacleGateNode::livoxCb, this);
-      tick_timer_ = nh_.createTimer(ros::Duration(0.05), &TerrainObstacleGateNode::tickCb, this);
+      tick_timer_ = nh_.createTimer(ros::Duration(std::max(0.005, tick_period_sec_)),
+                                    &TerrainObstacleGateNode::tickCb, this);
     } else if (use_livox_slice_) {
       slice_sub_ = nh_.subscribe(input_slice_cloud_topic_, 2, &TerrainObstacleGateNode::livoxCb, this);
-      tick_timer_ = nh_.createTimer(ros::Duration(0.05), &TerrainObstacleGateNode::tickCb, this);
+      tick_timer_ = nh_.createTimer(ros::Duration(std::max(0.005, tick_period_sec_)),
+                                    &TerrainObstacleGateNode::tickCb, this);
     } else {
       scan_sub_ = nh_.subscribe(scan_topic_, 5, &TerrainObstacleGateNode::scanCb, this);
     }
@@ -123,9 +135,10 @@ class TerrainObstacleGateNode {
       plan2_accepted_pub_ = nh_.advertise<sensor_msgs::PointCloud2>(plan2_accepted_topic_, 2);
       plan2_rejected_pub_ = nh_.advertise<sensor_msgs::PointCloud2>(plan2_rejected_topic_, 2);
     }
-    ROS_INFO("terrain_obstacle_gate_node started. use_livox_slice=%s, enable_ab_compare=%s",
+    ROS_INFO("terrain_obstacle_gate_node started. use_livox_slice=%s, enable_ab_compare=%s, tick_period_sec=%.3f",
              use_livox_slice_ ? "true" : "false",
-             enable_ab_compare_ ? "true" : "false");
+             enable_ab_compare_ ? "true" : "false",
+             tick_period_sec_);
   }
   /** 方案二输入：缓存最近一帧 livox 点云（变换到 robot_base_frame 后）。 */
   void livoxCb(const sensor_msgs::PointCloud2ConstPtr& msg) {
@@ -185,7 +198,10 @@ class TerrainObstacleGateNode {
     rejected.reserve(slice->size() / 2);
     gateSlicePoints(*slice, grid_copy, accepted, rejected);
 
-    pcl::PointCloud<pcl::PointXYZ> fused = *terrain_obs;
+    pcl::PointCloud<pcl::PointXYZ> fused;
+    if (include_terrain_obs_in_fused_) {
+      fused = *terrain_obs;
+    }
     if (include_scan_in_fused_) {
       fused += accepted;
     }
@@ -204,8 +220,8 @@ class TerrainObstacleGateNode {
 
  private:
   /**
-   * 地面点云回调：把 ground 点云变到基座系后，按 grid_resolution 建栅格并替换全局 ground_grid_。
-   * 后续 scan 门控用该栅格估计「脚下地面高度」。
+   * 地面点云后续回调：把 ground 点云变到基座系后，按 grid_resolution 建栅格并替换全局 ground_grid_。
+   *  scan 门控用该栅格估计「脚下地面高度」。
    */
   void groundCb(const sensor_msgs::PointCloud2ConstPtr& msg) {
     pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>());
@@ -255,7 +271,7 @@ class TerrainObstacleGateNode {
     }
 
     // Livox 障碍每帧都会驱动 fused 发布：否则 fused 只跟 /scan 节拍，人走后 costmap 可能长时间不 raytrace。
-    if (publish_fused_on_obstacle_cloud_) {
+    if (publish_fused_on_obstacle_cloud_ && include_terrain_obs_in_fused_) {
       publishFusedFromTerrainObs(msg->header.stamp);
     }
   }
@@ -307,7 +323,10 @@ class TerrainObstacleGateNode {
     rejected.reserve(scan_base.size() / 2);
     gateScanPoints(scan_base, grid_copy, obs_cells_copy, accepted, rejected);
 
-    pcl::PointCloud<pcl::PointXYZ> fused = *terrain_obs;
+    pcl::PointCloud<pcl::PointXYZ> fused;
+    if (include_terrain_obs_in_fused_) {
+      fused = *terrain_obs;
+    }
     if (include_scan_in_fused_) {
       fused += accepted;
     }
@@ -473,11 +492,24 @@ class TerrainObstacleGateNode {
       const bool found_ground = estimateGroundZ(ix, iy, n_ground, grid, best_ground_z);
 
       if (!found_ground) {
-        if (accept_unknown_as_obstacle_) accepted.push_back(p);
-        else rejected.push_back(p);
+        const double r = std::hypot(static_cast<double>(p.x), static_cast<double>(p.y));
+        if (accept_unknown_as_obstacle_ ||
+            (accept_unknown_near_radius_m_ > 0.0 && r <= accept_unknown_near_radius_m_)) {
+          accepted.push_back(p);
+        } else {
+          rejected.push_back(p);
+        }
         continue;
       }
       const double dz = static_cast<double>(p.z - best_ground_z);
+      if (enable_slope_gate_) {
+        double slope_deg = 0.0;
+        if (estimateLocalSlopeDeg(ix, iy, n_ground, grid, slope_deg) &&
+            slope_deg <= slope_ground_max_deg_ && dz <= slope_ground_max_dz_) {
+          rejected.push_back(p);
+          continue;
+        }
+      }
       if (dz <= max_scan_height_over_ground_) rejected.push_back(p);
       else if (dz >= min_scan_height_obstacle_) accepted.push_back(p);
       else rejected.push_back(p);  // 中间带按地面处理，抑制小坡与贴地噪点误检
@@ -505,14 +537,27 @@ class TerrainObstacleGateNode {
       const bool found_ground = estimateGroundZ(ix, iy, n_ground, grid, best_ground_z);
 
       if (!found_ground) {
-        if (accept_unknown_as_obstacle_) accepted.push_back(p);  // 未知区保安全
-        else rejected.push_back(p);  // 未知区按地面/忽略处理，避免边缘整圈障碍
+        const double r = std::hypot(static_cast<double>(p.x), static_cast<double>(p.y));
+        if (accept_unknown_as_obstacle_ ||
+            (accept_unknown_near_radius_m_ > 0.0 && r <= accept_unknown_near_radius_m_)) {
+          accepted.push_back(p);  // 未知区保安全 / 近距离补收
+        } else {
+          rejected.push_back(p);  // 未知区按地面/忽略处理，避免边缘整圈障碍
+        }
         continue;
       }
 
       const double dz = static_cast<double>(p.z - best_ground_z);
       if (dz < scan_slice_z_low_) continue;
       if (dz > scan_slice_z_high_) continue;
+      if (enable_slope_gate_) {
+        double slope_deg = 0.0;
+        if (estimateLocalSlopeDeg(ix, iy, n_ground, grid, slope_deg) &&
+            slope_deg <= slope_ground_max_deg_ && dz <= slope_ground_max_dz_) {
+          rejected.push_back(p);
+          continue;
+        }
+      }
       if (dz <= max_scan_height_over_ground_) {
         rejected.push_back(p);
       } else if (dz >= min_scan_height_obstacle_) {
@@ -543,6 +588,29 @@ class TerrainObstacleGateNode {
     const size_t mid = z_samples.size() / 2;
     std::nth_element(z_samples.begin(), z_samples.begin() + mid, z_samples.end());
     ground_z = z_samples[mid];
+    return true;
+  }
+
+  bool estimateLocalSlopeDeg(int ix, int iy, int n_ground,
+                             const std::unordered_map<int64_t, CellData>& grid,
+                             double& slope_deg) const {
+    float z_min = std::numeric_limits<float>::infinity();
+    float z_max = -std::numeric_limits<float>::infinity();
+    int valid = 0;
+    for (int dx = -n_ground; dx <= n_ground; ++dx) {
+      for (int dy = -n_ground; dy <= n_ground; ++dy) {
+        auto it = grid.find(makeKey(ix + dx, iy + dy));
+        if (it == grid.end()) continue;
+        if (it->second.count < min_points_per_ground_cell_) continue;
+        z_min = std::min(z_min, it->second.min_z);
+        z_max = std::max(z_max, it->second.min_z);
+        ++valid;
+      }
+    }
+    if (valid < 3 || !std::isfinite(z_min) || !std::isfinite(z_max)) return false;
+    const double span = std::max(1e-3, 2.0 * static_cast<double>(n_ground) * grid_resolution_);
+    const double rise = static_cast<double>(z_max - z_min);
+    slope_deg = std::atan2(rise, span) * 180.0 / M_PI;
     return true;
   }
 
@@ -642,6 +710,7 @@ class TerrainObstacleGateNode {
   double scan_slice_z_low_;
   double scan_slice_z_high_;
   double slice_voxel_size_;
+  double tick_period_sec_;
   double slice_crop_xy_half_;
   double scan_obstacle_z_min_;
   double scan_obstacle_z_max_;
@@ -650,8 +719,13 @@ class TerrainObstacleGateNode {
   bool use_livox_slice_;
   bool enable_ab_compare_;
   bool include_scan_in_fused_;
+  bool include_terrain_obs_in_fused_;
   bool publish_fused_on_obstacle_cloud_;
   bool accept_unknown_as_obstacle_;
+  double accept_unknown_near_radius_m_;
+  bool enable_slope_gate_;
+  double slope_ground_max_deg_;
+  double slope_ground_max_dz_;
   double max_ground_grid_age_sec_;
   double max_terrain_obs_age_sec_;
   double fused_publish_min_interval_sec_;

@@ -21,17 +21,17 @@ seed_radius_fallback: 2.00
 min_points_seed_relaxed: 3
 # BFS 连通：先放宽到稳态值，降低地面被切断导致的误判抖动
 max_slope_deg: 20.0
-max_step_height: 0.10
-min_points_per_cell: 3
+max_step_height: 0.12
+min_points_per_cell: 2
 
 # 非连通格：提高阈值，抑制低位噪声进入 obstacle
 obstacle_height_from_ground: 0.12
 # 连通地面格内同柱改判阈值收紧，降低“贴地人体点”并入 ground 的概率
-ground_cell_column_obstacle_m: 0.05
+ground_cell_column_obstacle_m: 0.06
 
 # obstacle 后处理：欧式聚类去除离散小碎点
 enable_obstacle_cluster_filter: true
 obstacle_cluster_tolerance: 0.14
-obstacle_min_cluster_size: 5
+obstacle_min_cluster_size: 4
 obstacle_max_cluster_size: 100000
 

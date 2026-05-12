@@ -1,0 +1,9 @@
+<library path="lib/libblind_zone_obstacle_layer">
+  <class name="sentry_nav/BlindZoneObstacleLayer"
+         type="sentry_nav::BlindZoneObstacleLayer"
+         base_class_type="costmap_2d::Layer">
+    <description>
+      Obstacle layer with blind-zone clearing freeze. Rays do not clear cells inside blind_clear_radius.
+    </description>
+  </class>
+</library>

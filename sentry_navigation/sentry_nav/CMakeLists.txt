@@ -16,6 +16,8 @@ find_package(catkin REQUIRED COMPONENTS
   pcl_ros
   pcl_conversions
   laser_geometry
+  costmap_2d
+  pluginlib
 )
 
 ## System dependencies are found with CMake's conventions
@@ -112,6 +114,8 @@ catkin_package(
 #  LIBRARIES sentry_nav
 #  CATKIN_DEPENDS roscpp rospy std_msgs
 #  DEPENDS system_lib
+  LIBRARIES blind_zone_obstacle_layer
+  CATKIN_DEPENDS costmap_2d pluginlib roscpp rospy std_msgs tf sensor_msgs pcl_ros pcl_conversions laser_geometry
 )
 
 ###########
@@ -148,6 +152,7 @@ add_executable(trans_tf_2d_odom src/Trans_TF_2d_odom.cpp)
 add_executable(trans_odom_2d src/Trans_odom_2d.cpp)
 add_executable(terrain_traversability_node src/terrain_traversability_node.cpp)
 add_executable(terrain_obstacle_gate_node src/terrain_obstacle_gate_node.cpp)
+add_library(blind_zone_obstacle_layer src/blind_zone_obstacle_layer.cpp)
 
 ## Rename C++ executable without prefix
 ## The above recommended prefix causes long target names, the following renames the
@@ -180,6 +185,17 @@ target_link_libraries(terrain_traversability_node
 target_link_libraries(terrain_obstacle_gate_node
   ${catkin_LIBRARIES}
   ${PCL_LIBRARIES}
+)
+target_link_libraries(blind_zone_obstacle_layer
+  ${catkin_LIBRARIES}
+)
+
+install(TARGETS blind_zone_obstacle_layer
+  LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
+)
+
+install(FILES blind_zone_plugins.xml
+  DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION}
 )
 #############
 ## Install ##

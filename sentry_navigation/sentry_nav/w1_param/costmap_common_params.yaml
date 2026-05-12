@@ -10,6 +10,8 @@ obstacle_layer:
   min_obstacle_height: -2.00
   obstacle_range: 5.0
   raytrace_range: 5.0
+  # 自定义层参数：清除射线在该半径内不清除（盲区冻结），离开盲区后恢复正常清除
+  blind_clear_radius: 1.5
   inflation_radius: 0.15
   combination_method: 1
   # 组合观测：fused 负责障碍标记，scan_clear 仅负责清除（人离开后更快消除残留）

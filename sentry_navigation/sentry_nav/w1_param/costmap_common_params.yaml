@@ -10,8 +10,11 @@ obstacle_layer:
   min_obstacle_height: -2.00
   obstacle_range: 5.0
   raytrace_range: 5.0
-  # 自定义层参数：清除射线在该半径内不清除（盲区冻结），离开盲区后恢复正常清除
-  blind_clear_radius: 1.5
+  # 三环参数（单位米）：0~lidar_small 正常更新；(lidar_small, lidar_blind_mark_radius] 抑制新mark；
+  # (lidar_small, lidar_blind_clear_radius] 冻结clear；外环恢复正常。
+  lidar_small: 0.80   #雷达做相机的头部补盲
+  lidar_blind_mark_radius: 1.10  #0.8-1.1 是冻结层，不增加也不减少障碍物，避免人走过会行走假的障碍物
+  lidar_blind_clear_radius: 1.35 #1.1 -1.35 作为雷达最后看到的障碍物保留，交给相机进行清除
   inflation_radius: 0.15
   combination_method: 1
   # 组合观测：fused 负责障碍标记，scan_clear 仅负责清除（人离开后更快消除残留）
@@ -43,6 +46,26 @@ obstacle_layer:
     data_type: LaserScan
     topic: /scan
     marking: false
+    clearing: true
+
+camera_obstacle_layer:
+  enabled: true
+  # 相机层只覆盖近中距离补盲，避免远处噪声污染。
+  obstacle_range: 1.4
+  raytrace_range: 1.4
+  min_obstacle_height: 0.03
+  max_obstacle_height: 1.80
+  combination_method: 1
+  observation_sources: camera_scan
+  observation_persistence: 0.10
+  track_unknown_space: false
+
+  camera_scan:
+    # TODO: 若你的 TF 不是 camera_link，请改成实际相机坐标系。
+    sensor_frame: camera_link
+    data_type: LaserScan
+    topic: /camera_scan
+    marking: true
     clearing: true
 
   # 以下原有源保留为备份，未启用（observation_sources 里没列）

@@ -10,11 +10,13 @@ obstacle_layer:
   min_obstacle_height: -2.00
   obstacle_range: 5.0
   raytrace_range: 5.0
-  # 三环参数（单位米）：0~lidar_small 正常更新；(lidar_small, lidar_blind_mark_radius] 抑制新mark；
-  # (lidar_small, lidar_blind_clear_radius] 冻结clear；外环恢复正常。
-  lidar_small: 0.80   #雷达做相机的头部补盲
-  lidar_blind_mark_radius: 1.10  #0.8-1.1 是冻结层，不增加也不减少障碍物，避免人走过会行走假的障碍物
-  lidar_blind_clear_radius: 1.35 #1.1 -1.35 作为雷达最后看到的障碍物保留，交给相机进行清除
+  # 雷达“保留环带”：该区间只标记不清除；进入/离开环带外仍按雷达正常清除。
+  lidar_hold_ring_min: 0.65
+  lidar_hold_ring_max: 1.55
+  # 相机负证据清除：仅在相机可见扇区内，环带内雷达历史障碍在超时后可被清除。
+  ring_camera_clear_timeout_sec: 0.50
+  ring_camera_clear_fov_deg: 80.0
+  ring_camera_yaw_offset_deg: 0.0
   inflation_radius: 0.15
   combination_method: 1
   # 组合观测：fused 负责障碍标记，scan_clear 仅负责清除（人离开后更快消除残留）
@@ -49,10 +51,10 @@ obstacle_layer:
     clearing: true
 
 camera_obstacle_layer:
-  enabled: true
-  # 相机层只覆盖近中距离补盲，避免远处噪声污染。
-  obstacle_range: 1.4
-  raytrace_range: 1.4
+  enabled: true           #是否开启相机
+  # 相机层覆盖近距离与保留环带（1.45~1.55）用于清除/更新。
+  obstacle_range: 1.6
+  raytrace_range: 1.6
   min_obstacle_height: 0.03
   max_obstacle_height: 1.80
   combination_method: 1
@@ -87,7 +89,7 @@ camera_obstacle_layer:
     topic:  /livox/lidar
     marking: true
     clearing: true
-    min_obstacle_height: -0.8
+    min_obstacle_height: -2.8
     max_obstacle_height: 0.8
     
 inflation_layer:
